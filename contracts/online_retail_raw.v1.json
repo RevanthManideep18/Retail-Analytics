@@ -1,5 +1,6 @@
 {
   "contract": "online_retail_raw",
+  "layer": "raw",
   "version": 1,
   "format": "csv",
   "encoding": "utf-8",

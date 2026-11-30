@@ -24,6 +24,16 @@ def test_committed_fixture_matches_the_generator():
     assert COMMITTED.read_bytes() == fixtures.render_csv()
 
 
+def test_committed_malformed_fixture_matches_the_generator():
+    path = ROOT / "data" / "fixtures" / f"online_retail_synthetic_malformed_v{fixtures.MALFORMED_VERSION}.csv"
+    assert path.read_bytes() == fixtures.render_malformed_csv()
+
+
+def test_malformed_rows_are_recognisably_synthetic():
+    for _, row in fixtures.MALFORMED_ROWS:
+        assert row[2] == "" or "SYNTHETIC" in row[2]
+
+
 def test_header_matches_raw_contract_v1():
     contract = json.loads((ROOT / "contracts" / "online_retail_raw.v1.json").read_text())
     assert fixtures.HEADER == [c["name"] for c in contract["columns"]]

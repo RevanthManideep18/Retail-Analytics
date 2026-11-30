@@ -24,7 +24,7 @@ Everything runs locally and **sequentially** (one heavy stage at a time) to stay
 | # | Milestone | Status |
 |---|---|---|
 | 1 | Raw landing: deterministic fixture, content-addressed storage, manifest, repeated-ingestion detection, schema versions | **implemented** |
-| 2 | Contracts and row identity: Decimal parsing, stable source-row IDs, accept/reject reasons, timestamp rules | planned |
+| 2 | Contracts and row identity: Decimal parsing, stable source-row IDs, accept/reject reasons, timestamp rules | **implemented** |
 | 3 | Partitioned Parquet staging, idempotent partition rewrites | planned |
 | 4 | Incremental loads: watermark + lookback, corrections, bounded backfill | planned |
 | 5 | dbt foundations: sources, staging models, tests, contracts | planned |
@@ -52,6 +52,27 @@ verify-raw ──────► re-hash every stored file against the manifest
 | `duplicate_ingestion` | same bytes already stored for this source | ignore it (already have it) |
 | `rejected_schema` | header matches no contract version; diff recorded | skip it, alert |
 | `rejected_unreadable` | bytes not valid in the contract's encoding | skip it, alert |
+
+## Implemented now (Milestone 2)
+
+```
+manifest (status = accepted only) → stored raw CSV → for each CSV record:
+    source_row_id = <file sha256[:16]>-<record number>      line_key = invoice|stock code|occurrence
+    validate against contracts/sales_line_staging.v1.json
+      ├─ any reject reason → rejected (original text + every reason)
+      └─ otherwise         → accepted (typed: int, Decimal, local + UTC timestamps, flags)
+→ data/staging_preview/<ingestion_id>/{accepted,rejected}.jsonl + summary.json
+```
+
+**Staging grain:** one row per data record of one accepted raw file. Identical records stay separate rows.
+
+| Concern | Rule | Where |
+|---|---|---|
+| Cancellations | `C` prefix → `invoice_type = cancellation`; quantity must be negative | contract, ADR 0005 |
+| Negative quantity without `C` | accepted, flagged `negative_quantity_without_cancellation` | contract |
+| Missing customer | accepted, `customer_id` NULL, flagged | contract |
+| Unexpected prices | zero → flag; ≥ 1000 → flag; negative → reject unless `A` invoice; > 3 dp or symbols → reject | ADR 0006 |
+| Timestamps | UK local assumption; DST gap and overlap resolved with `fold=0` and flagged | ADR 0004 |
 
 ## Future production extensions (not implemented)
 

@@ -28,4 +28,39 @@ All results are from real runs. Environment: macOS 27.0.1, Apple M5, 16 GB RAM (
 
 **Result:** 21 tests passed. Ingest → accepted; re-ingest → `duplicate_ingestion` with no second copy; `verify-raw` OK.
 
-**Next:** Milestone 2, contracts and row identity: typed parsing with Decimal, stable source-row IDs, accept/reject with reasons, and timestamp rules (including the 2011-03-27 01:30 time that doesn't exist in UK local time).
+**Review (learner's answers):**
+
+- *Why keep a file with an unknown schema?* The raw layer preserves what arrived; it doesn't judge validity. The bytes are evidence for inspecting schema changes, fixing the parser and replaying later without asking the source to resend. The file is recorded as unrecognized and kept out of staging. Added in discussion: sources often can't resend, and production raw layers need a retention policy for sensitive data.
+- *Why not remove identical lines?* They may be two real transaction lines; removing one undercounts. Give each a distinct identity, such as file hash + row number. A re-sent file is different: its hash shows those exact bytes were already processed. Added in discussion: use the CSV record number, not the text line number, and a corrected file changes the hash, so a separate business key is needed.
+- The learner skipped the hands-on exercise.
+
+## Milestone 2: contracts and row identity (2026-11-30)
+
+**Decisions**
+
+- Staging contract `contracts/sales_line_staging.v1.json`: column types, 12 reject reasons, 13 flags, thresholds. Contracts now declare their `layer`.
+- Timestamps: UK local wall-clock assumption, with spring gap and autumn overlap resolved with `fold=0` and flagged (ADR 0004).
+- Two identities: `source_row_id` (file hash + record number) and `line_key` (invoice | stock code | occurrence) (ADR 0005). This is the learner's Milestone 1 answer, refined.
+- Money: Decimal from text, at most 3 decimals, negative only on `A` invoices, no rounding in staging (ADR 0006).
+- Reject versus flag: reject when a value can't be trusted; flag when it's valid but notable. A missing customer is a flag (the sale happened); a malformed customer ID (`ABC12`) is a reject.
+- Added a second synthetic file, `online_retail_synthetic_malformed_v1.csv` (15 rows), because fixture v1 has no invalid rows, so the reject path needed a real file.
+
+**What we saw**
+
+- Fixture v1: 176 → 176 accepted, 0 rejected. Flags: missing_customer 30, non_product_line 3, price_outlier 2, quantity_outlier 2, zero_price 2, plus one each of ambiguous_local_time, nonexistent_local_time, customer_id_float_suffix, missing_description, negative_quantity_without_cancellation, stock_code_normalized and text_trimmed.
+- Malformed fixture: 15 → 1 accepted (control row), 14 rejected, covering all 12 reject reasons. Record 15 alone had 4+ reasons.
+- Invoice 900002 records 4, 5 and 6 got IDs `7a87276f06db78c7-0000004…6` and keys `900002|90003|1…3`.
+- `3 × 1.255` staged as exactly `3.765`. Sales total 80,499.755; cancellations −68,010.950; one adjustment −1,500.000. The 80,000-unit candle pair dominates both, a preview of why reporting rules matter.
+- 2011-03-27 01:30 local → 01:30 UTC (flagged nonexistent); 2011-10-30 01:30 local → 00:30 UTC (flagged ambiguous).
+- Re-staging produced byte-identical output.
+- **Bug found:** after adding the staging contract, 17 ingestion tests failed, because the raw layer loaded every contract file. Fixed by giving contracts an explicit `layer`.
+
+**Result:** 50 tests passed (29 new).
+
+**Review (learner's answers):**
+
+- *Missing customer vs `ABC12`:* a missing ID can still be a valid transaction, so keep and flag it, and later link it to an "unknown customer" dimension row. `ABC12` breaks the ID format, so reject it from staging so it can't create a bogus customer or join wrongly; raw keeps the original for investigation. Correct.
+- *Day-first date:* reject only if the format breaks the contract, not merely because it isn't ISO. If the contract declared day-first, `10/12/2010 09:08` should parse as 10 December. Correct in principle. Added in discussion: the rule is already built. `timestamp_format` in `sales_line_staging.v1.json` is `%Y-%m-%d %H:%M:%S`, so the rejection is contract-driven, and changing the format means a new contract version. The real danger is a *mix* of formats in one source, where `10/12` can't be told apart from `12/10`.
+- The learner skipped the hands-on exercise.
+
+**Next:** Milestone 3, partitioned Parquet staging. Write accepted rows to `data/staging/sales_lines/invoice_month=YYYY-MM/`, rewrite partitions idempotently, and keep rejects in their own table.

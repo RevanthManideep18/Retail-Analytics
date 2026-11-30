@@ -155,3 +155,41 @@ def write_fixture(path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(render_csv())
     return path
+
+
+# A second, deliberately MALFORMED synthetic file. Every row breaks at least
+# one staging rule (Milestone 2), so the reject path runs on a real file.
+# The header is valid, so the raw layer accepts it: raw checks layout,
+# staging checks values.
+MALFORMED_VERSION = 1
+MALFORMED_ROWS: list[tuple[str, list[str]]] = [
+    ("valid control row", ["900501", "90001", "SYNTHETIC RED HEART LANTERN", "1", "2010-12-10 09:00:00", "2.55", "90001", "United Kingdom"]),
+    ("invalid_quantity", ["900502", "90001", "SYNTHETIC RED HEART LANTERN", "1.5", "2010-12-10 09:01:00", "2.55", "90001", "United Kingdom"]),
+    ("zero_quantity", ["900503", "90001", "SYNTHETIC RED HEART LANTERN", "0", "2010-12-10 09:02:00", "2.55", "90001", "United Kingdom"]),
+    ("invalid_unit_price (currency symbol)", ["900504", "90002", "SYNTHETIC WHITE TEA CUP", "2", "2010-12-10 09:03:00", "£1.25", "90002", "United Kingdom"]),
+    ("unit_price_too_precise", ["900505", "90002", "SYNTHETIC WHITE TEA CUP", "2", "2010-12-10 09:04:00", "1.2345", "90002", "United Kingdom"]),
+    ("negative_price_not_adjustment", ["900506", "90002", "SYNTHETIC WHITE TEA CUP", "2", "2010-12-10 09:05:00", "-1.25", "90002", "United Kingdom"]),
+    ("cancellation_with_positive_quantity", ["C900507", "90003", "SYNTHETIC JUMBO BAG SPOTS", "3", "2010-12-10 09:06:00", "1.95", "90003", "France"]),
+    ("invalid_invoice_date (month 13)", ["900508", "90003", "SYNTHETIC JUMBO BAG SPOTS", "3", "2010-13-10 09:07:00", "1.95", "90003", "France"]),
+    ("invalid_invoice_date (day-first format)", ["900509", "90003", "SYNTHETIC JUMBO BAG SPOTS", "3", "10/12/2010 09:08", "1.95", "90003", "France"]),
+    ("invalid_invoice_no", ["INV-510", "90005", "SYNTHETIC CAKE STAND 3 TIER", "1", "2010-12-10 09:09:00", "10.95", "90004", "Germany"]),
+    ("invalid_customer_id", ["900511", "90005", "SYNTHETIC CAKE STAND 3 TIER", "1", "2010-12-10 09:10:00", "10.95", "ABC12", "Germany"]),
+    ("missing_country", ["900512", "90006", "SYNTHETIC DOOR MAT GARDEN", "1", "2010-12-10 09:11:00", "7.95", "90005", ""]),
+    ("missing_stock_code", ["900513", "", "SYNTHETIC DOOR MAT GARDEN", "1", "2010-12-10 09:12:00", "7.95", "90005", "United Kingdom"]),
+    ("wrong_field_count (9 fields)", ["900514", "90007", "SYNTHETIC GLASS STAR CANDLE", "1", "2010-12-10 09:13:00", "0.85", "90006", "France", "EXTRA"]),
+    ("several reasons at once", ["C900515", "90007", "SYNTHETIC GLASS STAR CANDLE", "abc", "yesterday", "-0.85", "9006", "France"]),
+]
+
+
+def render_malformed_csv() -> bytes:
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(HEADER)
+    writer.writerows(row for _, row in MALFORMED_ROWS)
+    return buffer.getvalue().encode("utf-8")
+
+
+def write_malformed_fixture(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(render_malformed_csv())
+    return path

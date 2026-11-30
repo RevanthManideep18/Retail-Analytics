@@ -47,9 +47,12 @@ class Contract:
 
 
 def load_contracts(contracts_dir: Path) -> list[Contract]:
+    """Load raw-layer contracts only (each contract file declares its layer)."""
     contracts = []
     for path in sorted(contracts_dir.glob("*.v*.json")):
         spec = json.loads(path.read_text(encoding="utf-8"))
+        if spec.get("layer") != "raw":
+            continue
         contracts.append(
             Contract(
                 name=spec["contract"],

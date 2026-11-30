@@ -4,7 +4,7 @@ A production-inspired, local batch data platform for learning data engineering. 
 
 Built with Python, DuckDB, Parquet, dbt and pytest. The default path needs no cloud, credentials, Docker or network: it runs on a deterministic **synthetic** fixture. The real [UCI Online Retail](https://doi.org/10.24432/C5BW33) dataset (CC BY 4.0) will be an optional download in a later milestone. See [docs/sources.md](docs/sources.md) for attribution.
 
-**Status: Milestone 1 of 10 (raw landing) is implemented.** See [docs/architecture.md](docs/architecture.md) for the full plan.
+**Status: Milestones 1–2 of 10 are implemented (raw landing; contracts and row identity).** See [docs/architecture.md](docs/architecture.md) for the full plan.
 
 ## Setup
 
@@ -19,17 +19,21 @@ python3 -m venv .venv
 
 Pinned: DuckDB 1.5.5, dbt-core 1.12.7, dbt-duckdb 1.11.1, pytest 9.2.0. `requirements.lock` holds all 64 packages with hashes. Why these versions: [ADR 0001](docs/adr/0001-python-environment-and-lockfile.md), [ADR 0002](docs/adr/0002-dbt-core-v1-with-duckdb-1-5.md).
 
-## Commands (Milestone 1)
+## Commands
 
 ```bash
-.venv/bin/python -m retail_warehouse generate-fixture       # rewrite the synthetic CSV (byte-identical every time)
+.venv/bin/python -m retail_warehouse generate-fixture       # rewrite both synthetic CSVs (byte-identical every time)
 .venv/bin/python -m retail_warehouse ingest --source-name online_retail_synthetic data/fixtures/online_retail_synthetic_v1.csv
+.venv/bin/python -m retail_warehouse ingest --source-name online_retail_synthetic data/fixtures/online_retail_synthetic_malformed_v1.csv
 .venv/bin/python -m retail_warehouse manifest               # list every ingestion attempt
 .venv/bin/python -m retail_warehouse verify-raw             # re-hash stored files against the manifest
-.venv/bin/python -m pytest                                  # 21 offline tests
+.venv/bin/python -m retail_warehouse stage                  # validate all accepted files → data/staging_preview/
+.venv/bin/python -m pytest                                  # 50 offline tests
 ```
 
 `ingest` exit codes: `0` accepted or repeated (safe no-op), `2` stored but rejected (schema or encoding), `1` nothing recorded (missing file, unknown source).
+
+`stage` validates every record against [`contracts/sales_line_staging.v1.json`](contracts/sales_line_staging.v1.json): typed values, exact `Decimal` money, UK local time plus UTC, 12 reject reasons and 13 quality flags. Each row gets a `source_row_id` (file hash + record number) and a `line_key` (invoice | stock code | occurrence). Output is a JSON Lines preview; Milestone 3 replaces it with partitioned Parquet.
 
 ## The synthetic fixture
 
@@ -55,11 +59,13 @@ Pinned: DuckDB 1.5.5, dbt-core 1.12.7, dbt-duckdb 1.11.1, pytest 9.2.0. `require
 | S16 | extreme quantity cancelled minutes later |
 | S17 | month and year boundary |
 
+A second synthetic file, `data/fixtures/online_retail_synthetic_malformed_v1.csv` (15 rows), has a valid header but rows that each break a staging rule (bad quantity, `£` in a price, month 13, a C invoice with positive quantity, 9 fields…), so the reject path runs on a real file.
+
 ## Docs
 
 - [Architecture and plan](docs/architecture.md)
 - [Glossary](docs/glossary.md)
 - [Learning journal](docs/learning_journal.md)
-- Architecture decision records: [0001 environment](docs/adr/0001-python-environment-and-lockfile.md), [0002 dbt and DuckDB versions](docs/adr/0002-dbt-core-v1-with-duckdb-1-5.md), [0003 raw layer](docs/adr/0003-content-addressed-raw-layer.md)
+- Architecture decision records: [0001 environment](docs/adr/0001-python-environment-and-lockfile.md), [0002 dbt and DuckDB versions](docs/adr/0002-dbt-core-v1-with-duckdb-1-5.md), [0003 raw layer](docs/adr/0003-content-addressed-raw-layer.md), [0004 timestamps](docs/adr/0004-timestamps-uk-local-time.md), [0005 row identity](docs/adr/0005-row-identity.md), [0006 money](docs/adr/0006-money-as-decimal.md)
 - [Data sources and attribution](docs/sources.md)
-- Contracts: [`contracts/online_retail_raw.v1.json`](contracts/online_retail_raw.v1.json), [`contracts/sources.json`](contracts/sources.json)
+- Contracts: [`contracts/online_retail_raw.v1.json`](contracts/online_retail_raw.v1.json), [`contracts/sales_line_staging.v1.json`](contracts/sales_line_staging.v1.json), [`contracts/sources.json`](contracts/sources.json)

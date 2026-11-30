@@ -23,4 +23,17 @@ Terms are added when a milestone first uses them.
 | **Lockfile** | A list of every installed package at an exact version (here, with hashes), so the environment can be rebuilt identically. | M1 |
 | **ADR** | Architecture Decision Record: a short note of a decision, its context and its consequences. | M1 |
 | **Decimal vs float** | A float stores binary approximations (`0.1 + 0.2 ≠ 0.3`); a decimal stores exact base-10 digits. Money uses decimal. | M1 (preview) |
-| **Grain** | What exactly one row of a table represents. | M2+ |
+| **Staging** | The layer that turns raw text into typed, validated rows. Every row is accepted or rejected with reasons. | M2 |
+| **Grain** | What exactly one row of a table represents. Staging grain: one row per data record of one accepted raw file. | M2 |
+| **Source-row ID** | Identifies one physical row: file hash + CSV record number. Same on replay; different for identical lines. | M2 |
+| **Line key (business key)** | Identifies the real-world line across files: invoice + stock code + occurrence number. Survives a corrected re-send. | M2 |
+| **Occurrence number** | Counts repeats of the same invoice + stock code within a file (1, 2, 3…), making identical lines distinguishable. | M2 |
+| **Reject reason** | A code saying why a row can't be trusted (for example `invalid_quantity`). Rejected rows keep their original text. | M2 |
+| **Quality flag** | A code marking a valid but notable row (for example `zero_price`). Flagged rows are accepted. | M2 |
+| **Normalization** | Making equivalent values identical (trimming spaces, upper-casing codes), always flagged so it's traceable. | M2 |
+| **Naive timestamp** | A date and time with no time zone. Its meaning is an assumption until documented. | M2 |
+| **Wall-clock (local) time** | Time as shown on a local clock, which jumps at daylight-saving changes. | M2 |
+| **DST gap / overlap** | Spring: a local hour that never happens. Autumn: a local hour that happens twice. | M2 |
+| **fold** | Python's way to choose between the two meanings of a repeated local time (0 = earlier, 1 = later). | M2 |
+| **Business date** | The local calendar date a sale belongs to, used for daily reporting. | M2 |
+| **Idempotent** | Running an operation again gives the same result. Re-staging the same file gives byte-identical output. | M2 |
