@@ -1,0 +1,157 @@
+"""Deterministic synthetic transactions in the UCI Online Retail layout.
+
+EVERY ROW HERE IS INVENTED. Nothing is copied from the real dataset. Values
+are chosen to be recognisably fake:
+
+- invoice numbers 900001+ (the real data uses 536365-581587)
+- customer IDs 90001+ (the real data uses 12346-18287)
+- every product description contains "SYNTHETIC"
+
+"Deterministic" means the same code always produces the same bytes: a
+fixed random seed, no clock, no environment-dependent formatting. A test
+checks the committed file matches a fresh generation byte for byte.
+
+The scenario rows reproduce kinds of mess found in real transaction data,
+so later milestones have something to handle. See SCENARIOS.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import random
+from datetime import datetime, timedelta
+from pathlib import Path
+
+FIXTURE_VERSION = 1
+SEED = 20101201
+HEADER = [
+    "InvoiceNo", "StockCode", "Description", "Quantity",
+    "InvoiceDate", "UnitPrice", "CustomerID", "Country",
+]
+
+# (stock_code, description, unit_price as text). Prices are text on purpose:
+# writing a float like 2.55 can silently become 2.5499999999999998.
+CATALOG = [
+    ("90001", "SYNTHETIC RED HEART LANTERN", "2.55"),
+    ("90002", "SYNTHETIC WHITE TEA CUP", "1.25"),
+    ("90003", "SYNTHETIC JUMBO BAG SPOTS", "1.95"),
+    ("90004A", "SYNTHETIC PAPER CHAIN KIT GREEN", "2.95"),
+    ("90004B", "SYNTHETIC PAPER CHAIN KIT RED", "2.95"),
+    ("90005", "SYNTHETIC CAKE STAND 3 TIER", "10.95"),
+    ("90006", "SYNTHETIC DOOR MAT GARDEN", "7.95"),
+    ("90007", "SYNTHETIC GLASS STAR CANDLE", "0.85"),
+]
+CUSTOMERS = [
+    ("90001", "United Kingdom"), ("90002", "United Kingdom"), ("90003", "France"),
+    ("90004", "Germany"), ("90005", "United Kingdom"), ("90006", "France"),
+    ("90007", "EIRE"), ("90008", "United Kingdom"), ("90009", "Netherlands"),
+    ("90010", "Spain"), ("90011", "United Kingdom"), ("90012", "Australia"),
+]
+
+# Each scenario: (case id, what it exercises, rows). Rows use HEADER order.
+SCENARIOS: list[tuple[str, str, list[list[str]]]] = [
+    ("S01", "normal multi-line sale", [
+        ["900001", "90001", "SYNTHETIC RED HEART LANTERN", "6", "2010-12-01 08:26:00", "2.55", "90001", "United Kingdom"],
+        ["900001", "90005", "SYNTHETIC CAKE STAND 3 TIER", "2", "2010-12-01 08:26:00", "10.95", "90001", "United Kingdom"],
+        ["900001", "90007", "SYNTHETIC GLASS STAR CANDLE", "12", "2010-12-01 08:26:00", "0.85", "90001", "United Kingdom"],
+    ]),
+    ("S02", "genuine repeated line: identical line twice on one invoice", [
+        ["900002", "90003", "SYNTHETIC JUMBO BAG SPOTS", "10", "2010-12-01 09:02:00", "1.95", "90002", "United Kingdom"],
+        ["900002", "90003", "SYNTHETIC JUMBO BAG SPOTS", "10", "2010-12-01 09:02:00", "1.95", "90002", "United Kingdom"],
+    ]),
+    ("S03", "invoice + stock code is not unique: same product, different quantity", [
+        ["900002", "90003", "SYNTHETIC JUMBO BAG SPOTS", "4", "2010-12-01 09:02:00", "1.95", "90002", "United Kingdom"],
+    ]),
+    ("S04", "cancellation: 'C' invoice prefix, negative quantity", [
+        ["C900003", "90005", "SYNTHETIC CAKE STAND 3 TIER", "-1", "2010-12-01 10:15:00", "10.95", "90001", "United Kingdom"],
+    ]),
+    ("S05", "negative quantity without 'C', no customer, zero price (stock adjustment)", [
+        ["900004", "90007", "SYNTHETIC damaged", "-24", "2010-12-01 11:40:00", "0", "", "United Kingdom"],
+    ]),
+    ("S06", "normal sale with missing customer", [
+        ["900005", "90002", "SYNTHETIC WHITE TEA CUP", "6", "2010-12-02 12:05:00", "1.25", "", "United Kingdom"],
+    ]),
+    ("S07", "zero price with a customer (free item?)", [
+        ["900006", "90006", "SYNTHETIC DOOR MAT GARDEN", "1", "2010-12-02 13:30:00", "0.00", "90004", "Germany"],
+    ]),
+    ("S08", "negative unit price: 'A' invoice prefix, accounting adjustment", [
+        ["A900007", "B", "SYNTHETIC Adjust bad debt", "1", "2010-12-03 14:00:00", "-1500.00", "", "United Kingdom"],
+    ]),
+    ("S09", "unexpectedly high price on a manual line", [
+        ["900008", "M", "SYNTHETIC Manual", "1", "2010-12-03 15:20:00", "4999.99", "90005", "United Kingdom"],
+    ]),
+    ("S10", "non-product line: postage", [
+        ["900009", "POST", "SYNTHETIC POSTAGE", "3", "2010-12-06 09:45:00", "18.00", "90006", "France"],
+    ]),
+    ("S11", "missing description", [
+        ["900010", "90001", "", "2", "2010-12-06 10:10:00", "2.55", "90007", "EIRE"],
+    ]),
+    ("S12", "price with three decimals (line total needs rounding rules)", [
+        ["900011", "90007", "SYNTHETIC GLASS STAR CANDLE", "3", "2010-12-07 11:11:00", "1.255", "90008", "United Kingdom"],
+    ]),
+    ("S13", "time that does not exist in UK local time (clocks jump 01:00 -> 02:00)", [
+        ["900012", "90002", "SYNTHETIC WHITE TEA CUP", "4", "2011-03-27 01:30:00", "1.25", "90009", "Netherlands"],
+    ]),
+    ("S14", "time that happens twice in UK local time (clocks go back 02:00 -> 01:00)", [
+        ["900013", "90002", "SYNTHETIC WHITE TEA CUP", "4", "2011-10-30 01:30:00", "1.25", "90009", "Netherlands"],
+    ]),
+    ("S15", "formatting noise: float-like customer id, lowercase code, extra spaces", [
+        ["900014", "90004a", " SYNTHETIC PAPER CHAIN KIT GREEN ", "2", "2010-12-08 16:00:00", "2.95", "90008.0", " United Kingdom"],
+    ]),
+    ("S16", "extreme quantity, cancelled minutes later", [
+        ["900015", "90007", "SYNTHETIC GLASS STAR CANDLE", "80000", "2010-12-09 09:00:00", "0.85", "90010", "Spain"],
+        ["C900016", "90007", "SYNTHETIC GLASS STAR CANDLE", "-80000", "2010-12-09 09:05:00", "0.85", "90010", "Spain"],
+    ]),
+    ("S17", "month and year boundary", [
+        ["900017", "90006", "SYNTHETIC DOOR MAT GARDEN", "1", "2010-12-31 23:59:00", "7.95", "90011", "United Kingdom"],
+        ["900018", "90006", "SYNTHETIC DOOR MAT GARDEN", "1", "2011-01-01 00:00:00", "7.95", "90011", "United Kingdom"],
+    ]),
+]
+
+FILLER_INVOICES = 60
+FILLER_START = datetime(2010, 12, 1, 8, 0)
+FILLER_DAYS = 61  # through 2011-01-30
+
+
+def _filler_rows(rng: random.Random) -> list[list[str]]:
+    """Ordinary-looking sales, so the fixture isn't only edge cases."""
+    rows: list[list[str]] = []
+    for n in range(FILLER_INVOICES):
+        invoice = str(900100 + n)
+        moment = FILLER_START + timedelta(
+            days=rng.randrange(FILLER_DAYS),
+            minutes=rng.randrange(10 * 60),  # 08:00 to 17:59
+        )
+        if rng.random() < 0.1:
+            customer, country = "", "United Kingdom"
+        else:
+            customer, country = rng.choice(CUSTOMERS)
+        for code, description, price in rng.sample(CATALOG, rng.randint(1, 4)):
+            rows.append([
+                invoice, code, description, str(rng.randint(1, 24)),
+                moment.strftime("%Y-%m-%d %H:%M:%S"), price, customer, country,
+            ])
+    return rows
+
+
+def generate_rows() -> list[list[str]]:
+    """All rows, sorted by invoice time then invoice number (a stable sort,
+    so lines inside an invoice keep their order)."""
+    rows = [row for _, _, scenario_rows in SCENARIOS for row in scenario_rows]
+    rows += _filler_rows(random.Random(SEED))
+    return sorted(rows, key=lambda r: (r[4], r[0].lstrip("CA")))
+
+
+def render_csv() -> bytes:
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(HEADER)
+    writer.writerows(generate_rows())
+    return buffer.getvalue().encode("utf-8")
+
+
+def write_fixture(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(render_csv())
+    return path

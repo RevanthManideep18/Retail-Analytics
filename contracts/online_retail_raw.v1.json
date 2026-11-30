@@ -1,0 +1,19 @@
+{
+  "contract": "online_retail_raw",
+  "version": 1,
+  "format": "csv",
+  "encoding": "utf-8",
+  "delimiter": ",",
+  "has_header": true,
+  "notes": "Raw layer contract: column names and order only. Every value is kept as text in raw; types, ranges and business rules are enforced in staging (Milestone 2).",
+  "columns": [
+    {"name": "InvoiceNo",   "meaning": "Invoice number. 6 digits; a leading 'C' marks a cancellation."},
+    {"name": "StockCode",   "meaning": "Product code. Usually 5 digits, sometimes with a letter suffix; also non-product codes such as POST or M."},
+    {"name": "Description", "meaning": "Product name. May be empty."},
+    {"name": "Quantity",    "meaning": "Units on the line. Negative values occur."},
+    {"name": "InvoiceDate", "meaning": "Date and time the invoice was generated. No time zone in the source."},
+    {"name": "UnitPrice",   "meaning": "Price per unit in pounds sterling (GBP)."},
+    {"name": "CustomerID",  "meaning": "5-digit customer number. May be empty."},
+    {"name": "Country",     "meaning": "Country where the customer resides."}
+  ]
+}

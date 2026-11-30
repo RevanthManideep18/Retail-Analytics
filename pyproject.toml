@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "retail-analytics-warehouse"
+version = "0.1.0"
+description = "A production-inspired, local batch data platform for learning data engineering"
+requires-python = ">=3.11"
+# Exact versions (and every transitive dependency, with hashes) live in
+# requirements.in / requirements.lock. Install with:
+#   pip install --require-hashes -r requirements.lock && pip install --no-deps -e .
+dependencies = []
+
+[project.scripts]
+retail-warehouse = "retail_warehouse.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
