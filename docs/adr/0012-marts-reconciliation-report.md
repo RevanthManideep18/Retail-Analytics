@@ -38,7 +38,7 @@ Every mart uses the macros, so changing the definition changes every mart togeth
 raw records − rejected = staged accepted − superseded − withheld = current = fact → marts
 ```
 
-Every difference has a name. Checks: each raw file fully staged; staged − superseded − withheld = current exactly (rows and money); current = full rebuild; fact = current (otherwise **the warehouse is stale**); marts = fact on exact totals. Pending backfills and unresolved corrections are listed as notices. Exit code 1 on any failed check.
+Every difference has a name. Checks: each raw file fully staged; staged − superseded − withheld = current exactly (rows and money); current = full rebuild (months recorded as pending backfill count as explained, see ADR 0013); fact = current (otherwise **the warehouse is stale**); marts = fact on exact totals. Pending backfills and unresolved corrections are listed as notices. Exit code 1 on any failed check.
 
 **4. SQL examples** in `sql/`, one question per file with the reasoning in comments. Each is run by pytest against a freshly built warehouse. Comments contain no semicolons, because many tools split scripts on `;` blindly.
 

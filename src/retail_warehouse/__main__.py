@@ -11,11 +11,15 @@
     python -m retail_warehouse dbt [build | test | run | ...]
     python -m retail_warehouse reconcile
     python -m retail_warehouse report [--out reports/retail_report.md]
+    python -m retail_warehouse run [--allow-schema-change]       # the whole pipeline, once
+    python -m retail_warehouse runs                              # recent runs
+    python -m retail_warehouse run-status [RUN_ID]               # stages of one run
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
 import time
@@ -34,6 +38,7 @@ from retail_warehouse.current import (
 from retail_warehouse.dbt_runner import run_dbt
 from retail_warehouse.reconcile import format_reconciliation, reconcile
 from retail_warehouse.report import write_report
+from retail_warehouse.runner import Paths, Runner, RunLocked, format_run
 from retail_warehouse.ingest import IngestionError, Manifest, ingest_file, verify_raw
 from retail_warehouse.stage import (
     StagingContract,
@@ -55,6 +60,8 @@ STAGING_ROOT = PROJECT_ROOT / "data" / "staging"
 CURRENT_ROOT = PROJECT_ROOT / "data" / "current"
 WAREHOUSE_PATH = PROJECT_ROOT / "data" / "warehouse" / "retail.duckdb"
 REPORT_PATH = PROJECT_ROOT / "reports" / "retail_report.md"
+INBOX_ROOT = PROJECT_ROOT / "data" / "inbox"
+RUNS_ROOT = PROJECT_ROOT / "data" / "runs"
 FIXTURE_DIR = PROJECT_ROOT / "data" / "fixtures"
 FIXTURE_PATH = FIXTURE_DIR / f"online_retail_synthetic_v{fixtures.FIXTURE_VERSION}.csv"
 MALFORMED_PATH = FIXTURE_DIR / f"online_retail_synthetic_malformed_v{fixtures.MALFORMED_VERSION}.csv"
@@ -221,6 +228,51 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_run(args: argparse.Namespace) -> int:
+    paths = Paths(
+        inbox=args.inbox, raw=args.raw_root, staging=args.staging_root, current=args.current_root,
+        warehouse=args.warehouse_path, runs=args.runs_root, report=args.report_out,
+        contracts=CONTRACTS_DIR, staging_contract=STAGING_CONTRACT,
+    )
+    runner = Runner(
+        paths, max_attempts=args.max_attempts, allow_schema_change=args.allow_schema_change,
+        lookback_days=args.lookback_days,
+    )
+    try:
+        record = runner.run()
+    except RunLocked as error:
+        logger.error("Not started: %s", error)
+        return 1
+    print(format_run(json.loads((args.runs_root / record.run_id / "run.json").read_text())))
+    return record.exit_code
+
+
+def cmd_runs(args: argparse.Namespace) -> int:
+    index = args.runs_root / "runs.jsonl"
+    runs = [json.loads(line) for line in index.read_text().splitlines()] if index.exists() else []
+    if not runs:
+        print("no runs yet")
+        return 0
+    print(f"{'run_id':32} {'status':16} {'seconds':>8}  failed stage / notices")
+    for r in runs[-args.limit:]:
+        extra = r["failed_stage"] or (f"{r['notices']} notice(s)" if r["notices"] else "")
+        print(f"{r['run_id']:32} {r['status']:16} {r['seconds']:>8.2f}  {extra}")
+    return 0
+
+
+def cmd_run_status(args: argparse.Namespace) -> int:
+    if args.run_id:
+        path = args.runs_root / args.run_id / "run.json"
+    else:
+        candidates = sorted(args.runs_root.glob("run_*/run.json"))
+        path = candidates[-1] if candidates else None
+    if not path or not path.exists():
+        print("no such run")
+        return 1
+    print(format_run(json.loads(path.read_text())))
+    return 0
+
+
 def cmd_inspect_staging(args: argparse.Namespace) -> int:
     sales = args.staging_root / "sales_lines"
     if not any(sales.glob("invoice_month=*/*.parquet")):
@@ -295,6 +347,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--staging-root", type=Path, default=STAGING_ROOT)
     parser.add_argument("--current-root", type=Path, default=CURRENT_ROOT)
     parser.add_argument("--warehouse-path", type=Path, default=WAREHOUSE_PATH)
+    parser.add_argument("--runs-root", type=Path, default=RUNS_ROOT)
     commands = parser.add_subparsers(dest="command", required=True)
 
     generate = commands.add_parser("generate-fixture", help="write the deterministic synthetic CSV")
@@ -321,6 +374,22 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser(
         "reconcile", help="follow every sales record from raw to the marts; explain each difference"
     ).set_defaults(handler=cmd_reconcile)
+
+    run = commands.add_parser("run", help="run the whole pipeline: inbox → … → published warehouse → report")
+    run.add_argument("--inbox", type=Path, default=INBOX_ROOT, help="folders named after sources, e.g. inbox/online_retail_synthetic/")
+    run.add_argument("--report-out", type=Path, default=REPORT_PATH)
+    run.add_argument("--allow-schema-change", action="store_true", help="publish even if public mart columns are removed or retyped")
+    run.add_argument("--max-attempts", type=int, default=3, help="per stage, for transient errors only")
+    run.add_argument("--lookback-days", type=int, default=DEFAULT_LOOKBACK_DAYS)
+    run.set_defaults(handler=cmd_run)
+
+    runs = commands.add_parser("runs", help="list recent runs")
+    runs.add_argument("--limit", type=int, default=10)
+    runs.set_defaults(handler=cmd_runs)
+
+    status = commands.add_parser("run-status", help="stages, timings and metrics of a run (default: latest)")
+    status.add_argument("run_id", nargs="?")
+    status.set_defaults(handler=cmd_run_status)
 
     report = commands.add_parser("report", help="write the compact Markdown report from the marts")
     report.add_argument("--out", type=Path, default=REPORT_PATH)

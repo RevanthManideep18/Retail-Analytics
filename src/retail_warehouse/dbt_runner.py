@@ -41,10 +41,13 @@ def run_dbt(
     warehouse_path: Path,
     raw_root: Path,
     target_path: Path | None = None,
-    project_dir: Path = DBT_PROJECT_DIR,
+    project_dir: Path | None = None,
 ):
     """Invoke dbt with ``args`` (for example ``["build"]``) and return dbt's result object."""
     from dbt.cli.main import dbtRunner  # imported lazily: dbt is slow to import
+
+    # RW_DBT_PROJECT_DIR lets a test point a subprocess at a modified copy.
+    project_dir = project_dir or Path(os.environ.get("RW_DBT_PROJECT_DIR", DBT_PROJECT_DIR))
 
     warehouse_path.parent.mkdir(parents=True, exist_ok=True)
     env = dbt_environment(current_root, staging_root, warehouse_path, raw_root)

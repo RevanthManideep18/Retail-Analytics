@@ -96,3 +96,12 @@ Terms are added when a milestone first uses them.
 | **Stale build** | Derived tables that weren't rebuilt after their inputs changed. Caught by comparing fact to current. | M8 |
 | **Half away from zero / half to even** | Two rounding rules for an exact half: 2.345 → 2.35 or 2.34. Mixing them gave one report two totals. | M8 |
 | **Control totals** | Counts and sums sent by a source with its data, so the receiver can prove nothing was lost in transit. | M8 |
+| **Runner / orchestration** | Running pipeline stages in order, recording each, and stopping on failure. | M9 |
+| **Run ID** | A unique name for one pipeline run, linking its stages, logs and metrics. | M9 |
+| **Transient vs permanent error** | Transient: may succeed if retried (a lock, a timeout). Permanent: the same inputs fail the same way (a test). Only transient errors are retried. | M9 |
+| **Exponential backoff** | Waiting longer before each retry (1 s, 2 s, 4 s), so a struggling resource gets room to recover. | M9 |
+| **Candidate build** | A complete new version built beside the published one, checked before it replaces it. | M9 |
+| **Atomic swap (publish)** | Replacing the published file with the candidate in one rename; readers see old or new, never a mixture. | M9 |
+| **Breaking vs additive change** | Removing or retyping a column breaks consumers; adding one doesn't. | M9 |
+| **Lock file** | A file that says "a run is in progress", created atomically so only one run can hold it. Stale if its process is gone. | M9 |
+| **Exit code** | The number a command returns to whoever started it (a scheduler): 0 ok, non-zero needs action. | M1, M9 |

@@ -32,7 +32,7 @@ Everything runs locally and **sequentially** (one heavy stage at a time) to stay
 | 6 | Dimensional model: date, product, sales-line fact; grain of every table; money and cancellation rules | **implemented** |
 | 7 | SCD Type 2 customers from a synthetic change feed; historical joins; overlap tests | **implemented** |
 | 8 | Marts, reconciliation, SQL examples, compact report | **implemented** |
-| 9 | Runner: run IDs, retries, stage status, CLI, safe publish, metrics, schema-change log | planned |
+| 9 | Runner: run IDs, retries, stage status, CLI, safe publish, metrics, schema-change log | **implemented** |
 | 10 | Incident injection and recovery runbook, incremental vs rebuild comparison, optional real data, lineage, test report | planned |
 
 ## Implemented now (Milestone 1)
@@ -176,6 +176,23 @@ fct_sales_lines + dims ─► macros/money.sql (net_sales, gbp: one definition)
 reconcile: raw − rejected = staged − superseded − withheld = current = fact → marts (exact)
 report:    reports/retail_report.md (marts + data quality + reconciliation + definitions)
 sql/:      7 runnable example queries, each tested
+```
+
+## Implemented now (Milestone 9)
+
+```
+python -m retail_warehouse run      (lock: data/runs/.lock)
+  ingest          data/inbox/<source>/*.csv → raw, then → _ingested/
+  stage           new sales files → Parquet
+  refresh_current incremental; pending backfill → needs attention
+  dbt_build       separate process → data/warehouse/candidates/<run_id>.duckdb
+  reconcile       against the candidate; pending-backfill months are explained differences
+  schema_check    candidate vs published; removed/retyped mart columns block publishing
+  publish         copy old → retail.previous.duckdb; os.replace(candidate → retail.duckdb)
+  report          reports/retail_report.md from the published warehouse
+records: data/runs/<run_id>/run.json, runs.jsonl, metrics.jsonl, schema_changes.jsonl
+retries: transient errors only, 3 attempts, backoff 1 s, 2 s, 4 s
+exit:    0 succeeded · 3 needs attention (published) · 1 failed (nothing published)
 ```
 
 ## Future production extensions (not implemented)

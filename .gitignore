@@ -10,6 +10,8 @@ data/raw/
 data/staging/
 data/current/
 data/warehouse/
+data/runs/
+data/inbox/
 reports/
 *.duckdb
 *.duckdb.wal

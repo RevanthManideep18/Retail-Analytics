@@ -133,12 +133,19 @@ def reconcile(raw_root: Path, staging_root: Path, current_root: Path, warehouse_
         con.close()
 
     diffs = verify_current(staging_root, current_root, raw_root)
-    rec.check(
-        "current = full rebuild from staging", not diffs,
-        "identical" if not diffs else
-        "differs in " + ", ".join(d["invoice_month"] for d in diffs) + " (see `verify-current`)",
-    )
     state = RefreshState.load(current_root)
+    # A month recorded as pending backfill is a KNOWN, named difference
+    # (ADR 0008): explained, so it doesn't fail the check; it stays a notice.
+    # Any other month that differs is unexplained.
+    pending = set(state.pending_backfill) if state else set()
+    differing = [d["invoice_month"] for d in diffs]
+    unexplained = [m for m in differing if m not in pending]
+    rec.check(
+        "current = full rebuild from staging", not unexplained,
+        "identical" if not diffs
+        else f"differs only in pending-backfill month(s) {', '.join(differing)}: explained" if not unexplained
+        else "differs in " + ", ".join(unexplained) + " (not pending backfill; see `verify-current`)",
+    )
     if state and state.pending_backfill:
         rec.notices.append("pending backfill: " + ", ".join(state.pending_backfill))
     if state and state.unresolved_corrections:

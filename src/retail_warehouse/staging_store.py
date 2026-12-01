@@ -217,6 +217,19 @@ def staged_ingestions(staging_root: Path) -> set[str]:
         return {json.loads(line)["ingestion_id"] for line in handle if line.strip()}
 
 
+def stage_pending(raw_root: Path, staging_root: Path, contract_path: Path) -> list[StagingWrite]:
+    """Stage every accepted sales file not staged yet (file-level incremental)."""
+    from retail_warehouse.stage import StagingContract, accepted_ingestions, stage_ingestion
+
+    contract = StagingContract.load(contract_path)
+    done = staged_ingestions(staging_root)
+    return [
+        write_staging(stage_ingestion(raw_root, ingestion_id, contract), staging_root, contract_path)
+        for ingestion_id in accepted_ingestions(raw_root)
+        if ingestion_id not in done
+    ]
+
+
 def sales_lines_sql(staging_root: Path) -> str:
     """A DuckDB table expression over all staged sales lines (with invoice_month)."""
     pattern = staging_root / "sales_lines" / "invoice_month=*" / "*.parquet"

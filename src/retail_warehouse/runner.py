@@ -1,0 +1,427 @@
+"""Pipeline runner: every stage in order, one run ID, retries, safe publish.
+
+    python -m retail_warehouse run          run the whole pipeline once
+    python -m retail_warehouse runs         list recent runs
+    python -m retail_warehouse run-status   stages of the latest (or a given) run
+
+Stages, in order (a failure skips the rest):
+
+    ingest          every file in data/inbox/<source>/ → raw layer, then moved to _ingested/
+    stage           accepted sales files not staged yet → Parquet
+    refresh_current incremental current layer (pending backfill → needs attention)
+    dbt_build       dbt build into a CANDIDATE database, in a separate process
+    reconcile       raw → … → candidate marts; any unexplained difference fails the run
+    schema_check    candidate vs published columns; breaking mart changes block publishing
+    publish         atomic swap: candidate → data/warehouse/retail.duckdb (previous kept)
+    report          reports/retail_report.md from the published warehouse
+
+Readers of the published warehouse only ever see a complete, reconciled
+build: a failed run leaves the last good one in place.
+
+Run records live in data/runs/: <run_id>/run.json (rewritten after every
+stage, so a running run is visible), runs.jsonl (one line per finished run),
+metrics.jsonl (one line per stage), schema_changes.jsonl.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import resource
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import duckdb
+
+from retail_warehouse.current import RefreshError, refresh_current
+from retail_warehouse.ingest import IngestionError, ingest_file
+from retail_warehouse.reconcile import reconcile
+from retail_warehouse.report import write_report
+from retail_warehouse.stage import StagingError
+from retail_warehouse.staging_store import peak_rss_mb, stage_pending
+
+STAGES = ["ingest", "stage", "refresh_current", "dbt_build", "reconcile", "schema_check", "publish", "report"]
+PUBLIC_SCHEMA = "main_marts"  # what people query: breaking changes here block publishing
+CHECKED_SCHEMAS = ("main_staging", "main_warehouse", "main_marts")
+
+
+class TransientError(RuntimeError):
+    """Worth retrying: the same step may succeed a moment later (a lock, a timeout)."""
+
+
+class StageFailed(RuntimeError):
+    """Not worth retrying: the same inputs will fail the same way (a test, a contract)."""
+
+
+class RunLocked(RuntimeError):
+    """Another run is in progress."""
+
+
+# Exceptions that mean "try again" when raised by our own code or libraries.
+TRANSIENT = (TransientError, TimeoutError, BlockingIOError, InterruptedError)
+
+
+@dataclass
+class Paths:
+    inbox: Path
+    raw: Path
+    staging: Path
+    current: Path
+    warehouse: Path  # the published database
+    runs: Path
+    report: Path
+    contracts: Path
+    staging_contract: Path
+
+    @property
+    def previous(self) -> Path:
+        return self.warehouse.with_name(self.warehouse.stem + ".previous.duckdb")
+
+    def candidate(self, run_id: str) -> Path:
+        return self.warehouse.parent / "candidates" / f"{run_id}.duckdb"
+
+
+@dataclass
+class StageRecord:
+    name: str
+    status: str = "pending"  # pending | running | succeeded | failed | skipped
+    attempts: int = 0
+    started_at: str | None = None
+    seconds: float | None = None
+    metrics: dict[str, Any] = field(default_factory=dict)
+    error: str | None = None
+
+
+@dataclass
+class RunRecord:
+    run_id: str
+    status: str = "running"  # running | succeeded | needs_attention | failed
+    started_at: str = ""
+    ended_at: str | None = None
+    seconds: float | None = None
+    stages: list[StageRecord] = field(default_factory=list)
+    notices: list[str] = field(default_factory=list)
+
+    @property
+    def exit_code(self) -> int:
+        return {"succeeded": 0, "needs_attention": 3}.get(self.status, 1)
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2, default=str) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _append_jsonl(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(data, default=str, sort_keys=True) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+class RunLock:
+    """data/runs/.lock holds the PID of the running run. A lock whose process
+    is gone (a crashed run) is stale and taken over."""
+
+    def __init__(self, path: Path, run_id: str):
+        self.path, self.run_id = path, run_id
+
+    def __enter__(self) -> RunLock:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        for _ in range(2):
+            try:
+                fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)  # atomic: only one winner
+            except FileExistsError:
+                holder = json.loads(self.path.read_text(encoding="utf-8") or "{}")
+                if _process_alive(holder.get("pid")):
+                    raise RunLocked(f"run {holder.get('run_id')} (pid {holder.get('pid')}) is still running")
+                self.path.unlink(missing_ok=True)  # stale: its process is gone
+                continue
+            with os.fdopen(fd, "w") as handle:
+                json.dump({"pid": os.getpid(), "run_id": self.run_id, "started_at": _now()}, handle)
+            return self
+        raise RunLocked(f"could not take {self.path}")
+
+    def __exit__(self, *exc) -> None:
+        self.path.unlink(missing_ok=True)
+
+
+def _process_alive(pid: int | None) -> bool:
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)  # signal 0: "does it exist?"
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # exists, owned by someone else
+    return True
+
+
+class Runner:
+    def __init__(
+        self,
+        paths: Paths,
+        *,
+        max_attempts: int = 3,
+        backoff_seconds: float = 1.0,
+        allow_schema_change: bool = False,
+        lookback_days: int = 7,
+        sleep: Callable[[float], None] = time.sleep,
+    ):
+        self.paths = paths
+        self.max_attempts = max_attempts
+        self.backoff_seconds = backoff_seconds
+        self.allow_schema_change = allow_schema_change
+        self.lookback_days = lookback_days
+        self.sleep = sleep
+
+    # ── orchestration ──────────────────────────────────────────────────────
+    def run(self) -> RunRecord:
+        run_id = f"run_{datetime.now(UTC):%Y%m%dT%H%M%SZ}_{secrets.token_hex(2)}"
+        record = RunRecord(run_id=run_id, started_at=_now(), stages=[StageRecord(n) for n in STAGES])
+        self.run_dir = self.paths.runs / run_id
+        started = time.perf_counter()
+        with RunLock(self.paths.runs / ".lock", run_id):
+            self._save(record)
+            failed = False
+            for stage in record.stages:
+                if failed:
+                    stage.status = "skipped"
+                    continue
+                failed = not self._run_stage(record, stage)
+                self._save(record)
+            record.status = "failed" if failed else ("needs_attention" if record.notices else "succeeded")
+            record.ended_at = _now()
+            record.seconds = round(time.perf_counter() - started, 3)
+            self._save(record)
+            self._finish(record)
+        return record
+
+    def _run_stage(self, record: RunRecord, stage: StageRecord) -> bool:
+        handler = getattr(self, f"_stage_{stage.name}")
+        stage.status, stage.started_at = "running", _now()
+        self._save(record)
+        t0 = time.perf_counter()
+        while True:
+            stage.attempts += 1
+            try:
+                stage.metrics = handler(record) or {}
+            except TRANSIENT as error:
+                if stage.attempts < self.max_attempts:
+                    delay = self.backoff_seconds * 2 ** (stage.attempts - 1)  # 1 s, 2 s, 4 s …
+                    stage.error = f"attempt {stage.attempts}: {error}; retrying in {delay:g}s"
+                    self._save(record)
+                    self.sleep(delay)
+                    continue
+                stage.status, stage.error = "failed", f"gave up after {stage.attempts} attempts: {error}"
+            except (StageFailed, IngestionError, StagingError, RefreshError, duckdb.Error, OSError) as error:
+                stage.status, stage.error = "failed", f"{type(error).__name__}: {error}"
+            else:
+                stage.status, stage.error = "succeeded", None
+            break
+        stage.seconds = round(time.perf_counter() - t0, 3)
+        stage.metrics["peak_rss_mb"] = round(peak_rss_mb(), 1)
+        return stage.status == "succeeded"
+
+    def _save(self, record: RunRecord) -> None:
+        _write_json(self.run_dir / "run.json", asdict(record))
+
+    def _finish(self, record: RunRecord) -> None:
+        _append_jsonl(self.paths.runs / "runs.jsonl", {
+            "run_id": record.run_id, "status": record.status, "started_at": record.started_at,
+            "seconds": record.seconds, "failed_stage": next(
+                (s.name for s in record.stages if s.status == "failed"), None),
+            "notices": len(record.notices),
+        })
+        for s in record.stages:
+            if s.status in {"succeeded", "failed"}:
+                _append_jsonl(self.paths.runs / "metrics.jsonl", {
+                    "run_id": record.run_id, "stage": s.name, "status": s.status,
+                    "seconds": s.seconds, "attempts": s.attempts, **s.metrics,
+                })
+
+    # ── stages ─────────────────────────────────────────────────────────────
+    def _stage_ingest(self, record: RunRecord) -> dict[str, Any]:
+        counts: Counter[str] = Counter()
+        if not self.paths.inbox.exists():
+            return {"files": 0}
+        for source_dir in sorted(p for p in self.paths.inbox.iterdir() if p.is_dir() and not p.name.startswith("_")):
+            for path in sorted(source_dir.glob("*.csv")):
+                result = ingest_file(path, source_dir.name, self.paths.raw, self.paths.contracts)
+                counts[result["status"]] += 1
+                if result["status"].startswith("rejected"):
+                    record.notices.append(f"{path.name} was {result['status']} (stored in raw, not used)")
+                    if result["schema_diff"]:
+                        _append_jsonl(self.paths.runs / "schema_changes.jsonl", {
+                            "run_id": record.run_id, "layer": "raw", "source": source_dir.name,
+                            "file": path.name, "diff": result["schema_diff"],
+                        })
+                done = source_dir / "_ingested"
+                done.mkdir(exist_ok=True)
+                os.replace(path, done / f"{result['sha256'][:12]}_{path.name}")  # the raw layer has the bytes
+        return {"files": sum(counts.values()), **counts}
+
+    def _stage_stage(self, record: RunRecord) -> dict[str, Any]:
+        writes = stage_pending(self.paths.raw, self.paths.staging, self.paths.staging_contract)
+        return {
+            "files": len(writes),
+            "accepted": sum(w.accepted for w in writes),
+            "rejected": sum(w.rejected for w in writes),
+        }
+
+    def _stage_refresh_current(self, record: RunRecord) -> dict[str, Any]:
+        result = refresh_current(
+            self.paths.staging, self.paths.current, self.paths.raw, lookback_days=self.lookback_days
+        )
+        if result.pending_backfill:
+            record.notices.append("pending backfill: " + ", ".join(result.pending_backfill)
+                                  + " (refresh-current --backfill-from/--backfill-to)")
+        if result.unresolved_corrections:
+            record.notices.append("unresolved corrections: "
+                                  + ", ".join(u["invoice_no"] for u in result.unresolved_corrections))
+        return {
+            "mode": result.mode, "new_files": len(result.new_ingestions),
+            "months_rebuilt": len(result.months_rebuilt), "watermark": result.watermark_after,
+        }
+
+    def _stage_dbt_build(self, record: RunRecord) -> dict[str, Any]:
+        candidate = self.paths.candidate(record.run_id)
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        candidate.unlink(missing_ok=True)
+        target = self.run_dir / "dbt_target"
+        # A separate process: dbt's DuckDB connection is closed when it exits,
+        # so the candidate file is complete (no open WAL) before we swap it in.
+        command = [
+            sys.executable, "-m", "retail_warehouse",
+            "--raw-root", str(self.paths.raw), "--staging-root", str(self.paths.staging),
+            "--current-root", str(self.paths.current), "--warehouse-path", str(candidate),
+            "dbt", "build", "--target-path", str(target),
+        ]
+        log = self.run_dir / "dbt.log"
+        with log.open("w", encoding="utf-8") as handle:
+            completed = subprocess.run(command, stdout=handle, stderr=subprocess.STDOUT, check=False)
+        results = self._dbt_results(target)
+        metrics = {**results["counts"], "child_peak_rss_mb": round(_child_peak_rss_mb(), 1)}
+        if completed.returncode != 0:
+            text = log.read_text(encoding="utf-8", errors="replace")
+            if "Could not set lock" in text or "Conflicting lock" in text:
+                raise TransientError("the candidate database was locked by another process")
+            failing = results["failing"] or ["see dbt.log"]
+            raise StageFailed(f"dbt build failed: {', '.join(failing[:5])} (log: {log})")
+        if Path(str(candidate) + ".wal").exists():
+            raise StageFailed(f"{candidate}.wal still exists: the build didn't close cleanly")
+        return metrics
+
+    @staticmethod
+    def _dbt_results(target: Path) -> dict[str, Any]:
+        path = target / "run_results.json"
+        if not path.exists():
+            return {"counts": {}, "failing": []}
+        results = json.loads(path.read_text(encoding="utf-8"))["results"]
+        counts = Counter(r["status"] for r in results)
+        failing = [r["unique_id"].split(".")[-1] for r in results if r["status"] in {"error", "fail"}]
+        return {"counts": {f"dbt_{k}": v for k, v in sorted(counts.items())}, "failing": failing}
+
+    def _stage_reconcile(self, record: RunRecord) -> dict[str, Any]:
+        rec = reconcile(self.paths.raw, self.paths.staging, self.paths.current, self.paths.candidate(record.run_id))
+        failed = [f"{c.name}: {c.detail}" for c in rec.checks if not c.ok]
+        if failed:
+            raise StageFailed("reconciliation failed: " + "; ".join(failed))
+        steps = {s.name.strip(): s for s in rec.steps}
+        return {
+            "checks_passed": len(rec.checks),
+            "fact_rows": steps["= warehouse fact"].rows,
+            "net_sales": str(steps["= mart net sales"].amount),
+        }
+
+    def _stage_schema_check(self, record: RunRecord) -> dict[str, Any]:
+        new = _columns(self.paths.candidate(record.run_id))
+        if not self.paths.warehouse.exists():
+            return {"first_publish": True, "columns": len(new)}
+        changes = diff_columns(_columns(self.paths.warehouse), new)
+        if any(changes.values()):
+            _append_jsonl(self.paths.runs / "schema_changes.jsonl",
+                          {"run_id": record.run_id, "layer": "warehouse", **changes})
+        breaking = [c for c in changes["removed"] + changes["type_changed"] if c.startswith(PUBLIC_SCHEMA + ".")]
+        if breaking and not self.allow_schema_change:
+            raise StageFailed(
+                "breaking change to public mart columns: " + ", ".join(breaking)
+                + " (re-run with --allow-schema-change once consumers are ready)"
+            )
+        if breaking:
+            record.notices.append("published a breaking mart change (allowed): " + ", ".join(breaking))
+        return {k: len(v) for k, v in changes.items()}
+
+    def _stage_publish(self, record: RunRecord) -> dict[str, Any]:
+        candidate = self.paths.candidate(record.run_id)
+        if self.paths.warehouse.exists():
+            shutil.copy2(self.paths.warehouse, self.paths.previous)  # for rollback
+        self.paths.warehouse.parent.mkdir(parents=True, exist_ok=True)
+        # One atomic rename: a reader opening the warehouse gets either the
+        # old complete file or the new complete file, never a mixture.
+        os.replace(candidate, self.paths.warehouse)
+        return {"bytes": self.paths.warehouse.stat().st_size}
+
+    def _stage_report(self, record: RunRecord) -> dict[str, Any]:
+        rec = write_report(self.paths.report, self.paths.raw, self.paths.staging,
+                           self.paths.current, self.paths.warehouse)
+        if not rec.ok:
+            raise StageFailed("report reconciliation failed after publish")
+        return {"path": str(self.paths.report)}
+
+
+def _child_peak_rss_mb() -> float:
+    peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    return peak / (1024 * 1024) if sys.platform == "darwin" else peak / 1024
+
+
+def _columns(database: Path) -> dict[str, str]:
+    """'schema.table.column' -> data type, for the checked schemas."""
+    con = duckdb.connect(str(database), read_only=True)
+    try:
+        rows = con.execute(
+            "SELECT table_schema, table_name, column_name, data_type FROM information_schema.columns "
+            f"WHERE table_schema IN {CHECKED_SCHEMAS}"
+        ).fetchall()
+    finally:
+        con.close()
+    return {f"{s}.{t}.{c}": dtype for s, t, c, dtype in rows}
+
+
+def diff_columns(old: dict[str, str], new: dict[str, str]) -> dict[str, list[str]]:
+    return {
+        "added": sorted(set(new) - set(old)),
+        "removed": sorted(set(old) - set(new)),
+        "type_changed": sorted(f"{c} ({old[c]} -> {new[c]})" for c in set(old) & set(new) if old[c] != new[c]),
+    }
+
+
+def format_run(record: dict[str, Any]) -> str:
+    lines = [f"run {record['run_id']}: {record['status']} in {record.get('seconds') or 0:.1f}s", ""]
+    lines.append(f"{'stage':16} {'status':10} {'tries':>5} {'seconds':>8}  details")
+    for s in record["stages"]:
+        details = ", ".join(f"{k}={v}" for k, v in s["metrics"].items() if k != "peak_rss_mb")
+        if s["error"]:
+            details = s["error"] + (f" | {details}" if details else "")
+        seconds = "" if s["seconds"] is None else f"{s['seconds']:.2f}"
+        lines.append(f"{s['name']:16} {s['status']:10} {s['attempts'] or '':>5} {seconds:>8}  {details}")
+    for notice in record["notices"]:
+        lines.append(f"NOTE  {notice}")
+    return "\n".join(lines)

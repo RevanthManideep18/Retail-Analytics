@@ -257,3 +257,26 @@ All results are from real runs. Environment: macOS 27.0.1, Apple M5, 16 GB RAM (
 - *What reconciliation can't prove:* no; if the source sends 90% of December and the received files are internally consistent, every downstream check passes. They prove the received data was processed correctly, not that the source sent the full population. Ask the source for: a source-generated control report (invoice count and totals by period, entity, currency); a manifest with batch ID, period covered, file count, row count and checksum; the invoice IDs in the extract, or sequence ranges with gap and duplicate indicators; and the extract's scope and cutoff (filters, timestamp, late invoices, cancellations, credit notes, full vs incremental). Correct and thorough.
   - Added in discussion: without source cooperation, weaker signals exist: gaps in the invoice number sequence, a sudden drop against the usual daily volume (the Milestone 5 baseline idea), or comparison with an independent system such as payments received.
 - The learner skipped the hands-on exercise.
+
+## Milestone 9: the runner (2026-12-01)
+
+**Decisions** (ADR 0013)
+
+- One `run` command: ingest → stage → refresh_current → dbt_build → reconcile → schema_check → publish → report. Files arrive through `data/inbox/<source>/`.
+- Run records in `data/runs/`: `run.json` per run (rewritten after every stage), `runs.jsonl`, `metrics.jsonl`, `schema_changes.jsonl`.
+- Retries only for transient errors (3 attempts, backoff 1 s, 2 s, 4 s); data and contract failures fail at once.
+- dbt builds a candidate database in a separate process; reconcile and the schema check run against it; publish is one atomic rename, with the old file kept as `retail.previous.duckdb`.
+- Removed or retyped mart columns block publishing unless `--allow-schema-change`. Added columns are logged.
+- A lock file with the PID prevents two runs; a stale lock is taken over.
+- Exit codes: 0 succeeded, 3 needs attention (published), 1 failed (nothing published).
+
+**What we saw**
+
+- Simulated four days: initial files; delivery 01; delivery 02; an operator backfill.
+- **Design gap found by the simulation:** on day 3 the run *failed* at reconcile, because "current = full rebuild" failed while a backfill was pending, so November's new sales weren't published at all. But a pending backfill is a named, recorded difference. Changed: differences only in pending-backfill months are explained; the run publishes and needs attention (exit 3). Any other differing month still fails.
+- Day 3 published net sales £12,577.76 (December not yet corrected); after the backfill, £12,574.91.
+- Breaking a contract in a copy of the dbt project: the run failed at `dbt_build`, the published warehouse and report were byte-for-byte unchanged, and the candidate was kept for debugging.
+- Dropping `days_in_month` from `mart_sales_monthly`: blocked at `schema_check`; with `--allow-schema-change`, published, logged, run needs attention.
+- Real run: 4.8 s, of which dbt 4.6 s (mostly startup). Fresh candidates keep the warehouse at 2.6 MB, against 5.3 MB for the file rebuilt in place.
+
+**Result:** 123 tests passed (11 new).

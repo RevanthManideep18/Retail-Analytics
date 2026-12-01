@@ -1,0 +1,234 @@
+"""Milestone 9: the runner: stages, retries, safe publish, schema checks, lock."""
+
+import hashlib
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from pipeline_helpers import CONTRACT_PATH, CONTRACTS, ROOT
+from retail_warehouse import fixtures
+from retail_warehouse.__main__ import main
+from retail_warehouse.dbt_runner import DBT_PROJECT_DIR
+from retail_warehouse.runner import (
+    Paths, RunLock, RunLocked, Runner, StageFailed, TransientError, diff_columns,
+)
+
+
+def make_paths(base: Path) -> Paths:
+    return Paths(
+        inbox=base / "inbox", raw=base / "raw", staging=base / "staging", current=base / "current",
+        warehouse=base / "warehouse" / "retail.duckdb", runs=base / "runs", report=base / "report.md",
+        contracts=CONTRACTS, staging_contract=CONTRACT_PATH,
+    )
+
+
+def drop(base: Path, source: str, filename: str, content: bytes | None = None) -> None:
+    folder = base / "inbox" / source
+    folder.mkdir(parents=True, exist_ok=True)
+    if content is None:
+        shutil.copy(ROOT / "data" / "fixtures" / filename, folder / filename)
+    else:
+        (folder / filename).write_bytes(content)
+
+
+def drop_initial(base: Path) -> None:
+    for name in ("online_retail_synthetic_v1.csv", "online_retail_synthetic_malformed_v1.csv"):
+        drop(base, "online_retail_synthetic", name)
+    for name in fixtures.CUSTOMER_CHANGES:
+        drop(base, "customer_changes_synthetic", fixtures.customer_changes_filename(name))
+
+
+def sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def runner(base: Path, **kwargs) -> Runner:
+    return Runner(make_paths(base), backoff_seconds=0, sleep=lambda _: None, **kwargs)
+
+
+@pytest.fixture(scope="module")
+def template(tmp_path_factory):
+    """One successful first run; tests copy it instead of re-running everything."""
+    base = tmp_path_factory.mktemp("published")
+    drop_initial(base)
+    record = runner(base).run()
+    assert record.status == "succeeded", [s.error for s in record.stages if s.error]
+    return base
+
+
+@pytest.fixture
+def base(template, tmp_path):
+    copy = tmp_path / "pipeline"
+    shutil.copytree(template, copy)
+    return copy
+
+
+def stage(record, name):
+    return next(s for s in record.stages if s.name == name)
+
+
+def test_first_run_runs_every_stage_and_records_it(template):
+    paths = make_paths(template)
+    [run_dir] = [p for p in paths.runs.iterdir() if p.is_dir()]
+    record = json.loads((run_dir / "run.json").read_text())
+    assert record["status"] == "succeeded"
+    assert [(s["name"], s["status"]) for s in record["stages"]] == [
+        (name, "succeeded") for name in
+        ["ingest", "stage", "refresh_current", "dbt_build", "reconcile", "schema_check", "publish", "report"]
+    ]
+    metrics = {s["name"]: s["metrics"] for s in record["stages"]}
+    assert metrics["ingest"]["accepted"] == 4  # 2 sales files + 2 customer-change files
+    assert metrics["reconcile"]["fact_rows"] == 177
+    assert metrics["dbt_build"]["dbt_warn"] == 4
+    assert paths.warehouse.exists() and paths.report.exists()
+    assert not list((paths.warehouse.parent / "candidates").iterdir())  # the candidate became the warehouse
+    # Inbox files are moved aside once the raw layer has their bytes.
+    assert not list((paths.inbox / "online_retail_synthetic").glob("*.csv"))
+    assert len(list((paths.inbox / "online_retail_synthetic" / "_ingested").glob("*.csv"))) == 2
+    assert len((paths.runs / "runs.jsonl").read_text().splitlines()) == 1
+    assert len((paths.runs / "metrics.jsonl").read_text().splitlines()) == 8
+
+
+def test_a_known_pending_backfill_publishes_but_needs_attention(base):
+    paths = make_paths(base)
+    drop(base, "online_retail_synthetic", fixtures.delivery_filename("01"))
+    assert runner(base).run().status == "succeeded"
+    drop(base, "online_retail_synthetic", fixtures.delivery_filename("02"))
+    before = sha(paths.warehouse)
+    record = runner(base).run()
+    assert record.status == "needs_attention" and record.exit_code == 3
+    assert any("pending backfill: 2010-12, 2011-01" in n for n in record.notices)
+    assert sha(paths.warehouse) != before  # the new data WAS published
+
+
+def test_transient_errors_are_retried_with_backoff(base, monkeypatch):
+    calls, delays = [], []
+    original = Runner._stage_refresh_current
+
+    def flaky(self, record):
+        calls.append(1)
+        if len(calls) < 3:
+            raise TransientError("database is locked")
+        return original(self, record)
+
+    monkeypatch.setattr(Runner, "_stage_refresh_current", flaky)
+    r = Runner(make_paths(base), backoff_seconds=0.5, sleep=delays.append)
+    record = r.run()
+    assert record.status == "succeeded"
+    assert stage(record, "refresh_current").attempts == 3
+    assert delays == [0.5, 1.0]  # exponential backoff
+
+
+def test_permanent_errors_are_not_retried_and_nothing_is_published(base, monkeypatch):
+    paths = make_paths(base)
+    before = (sha(paths.warehouse), sha(paths.report))
+
+    def broken(self, record):
+        raise StageFailed("contract violated")
+
+    monkeypatch.setattr(Runner, "_stage_refresh_current", broken)
+    record = runner(base).run()
+    assert record.status == "failed" and record.exit_code == 1
+    assert stage(record, "refresh_current").attempts == 1
+    assert [s.status for s in record.stages[3:]] == ["skipped"] * 5
+    assert (sha(paths.warehouse), sha(paths.report)) == before
+
+
+def test_retries_give_up_after_max_attempts(base, monkeypatch):
+    def always_locked(self, record):
+        raise TransientError("still locked")
+
+    monkeypatch.setattr(Runner, "_stage_stage", always_locked)
+    record = runner(base, max_attempts=3).run()
+    assert stage(record, "stage").attempts == 3
+    assert "gave up after 3 attempts" in stage(record, "stage").error
+
+
+def _broken_project(tmp_path: Path, edit) -> Path:
+    project = tmp_path / "dbt_project"
+    shutil.copytree(DBT_PROJECT_DIR, project, ignore=shutil.ignore_patterns("target", "logs"))
+    edit(project)
+    return project
+
+
+def test_a_failed_dbt_build_leaves_the_published_warehouse_alone(base, tmp_path, monkeypatch):
+    paths = make_paths(base)
+    before = (sha(paths.warehouse), sha(paths.report))
+
+    def change_a_type(project):
+        model = project / "models" / "staging" / "stg_sales_lines.sql"
+        model.write_text(model.read_text().replace("    quantity,\n", "    quantity::bigint as quantity,\n", 1))
+
+    monkeypatch.setenv("RW_DBT_PROJECT_DIR", str(_broken_project(tmp_path, change_a_type)))
+    record = runner(base).run()
+    assert record.status == "failed"
+    assert stage(record, "dbt_build").status == "failed"
+    assert "stg_sales_lines" in stage(record, "dbt_build").error
+    assert (sha(paths.warehouse), sha(paths.report)) == before  # readers still see the last good build
+    assert paths.candidate(record.run_id).exists()  # kept for debugging
+
+
+def _drop_mart_column(project: Path) -> None:
+    sql = project / "models" / "marts" / "mart_sales_monthly.sql"
+    sql.write_text(sql.read_text().replace("    m.days_in_month,\n", "", 1))
+    yml = project / "models" / "marts" / "_marts.yml"
+    yml.write_text(yml.read_text().replace("      - {name: days_in_month, data_type: bigint}\n", "", 1))
+
+
+def test_a_breaking_mart_change_is_blocked_unless_allowed(base, tmp_path, monkeypatch):
+    paths = make_paths(base)
+    before = sha(paths.warehouse)
+    monkeypatch.setenv("RW_DBT_PROJECT_DIR", str(_broken_project(tmp_path, _drop_mart_column)))
+
+    blocked = runner(base).run()
+    assert stage(blocked, "schema_check").status == "failed"
+    assert "main_marts.mart_sales_monthly.days_in_month" in stage(blocked, "schema_check").error
+    assert sha(paths.warehouse) == before
+
+    allowed = runner(base, allow_schema_change=True).run()
+    assert allowed.status == "needs_attention"
+    assert sha(paths.warehouse) != before
+    log = [json.loads(line) for line in (paths.runs / "schema_changes.jsonl").read_text().splitlines()]
+    assert log[-1]["removed"] == ["main_marts.mart_sales_monthly.days_in_month"]
+
+
+def test_diff_columns_separates_added_removed_and_retyped():
+    old = {"m.t.a": "INTEGER", "m.t.b": "VARCHAR"}
+    new = {"m.t.a": "BIGINT", "m.t.c": "DATE"}
+    assert diff_columns(old, new) == {
+        "added": ["m.t.c"], "removed": ["m.t.b"], "type_changed": ["m.t.a (INTEGER -> BIGINT)"],
+    }
+
+
+def test_a_file_with_an_unknown_layout_is_kept_and_reported(base):
+    drop(base, "online_retail_synthetic", "renamed_columns.csv",
+         b"Invoice,StockCode,Description,Quantity,InvoiceDate,UnitPrice,CustomerID,Country\n")
+    record = runner(base).run()
+    assert record.status == "needs_attention"
+    assert any("renamed_columns.csv was rejected_schema" in n for n in record.notices)
+    log = [json.loads(line) for line in (make_paths(base).runs / "schema_changes.jsonl").read_text().splitlines()]
+    assert log[-1]["layer"] == "raw" and log[-1]["file"] == "renamed_columns.csv"
+
+
+def test_a_live_lock_blocks_a_second_run_and_a_stale_one_is_taken_over(base):
+    lock = make_paths(base).runs / ".lock"
+    with RunLock(lock, "run_a"):
+        with pytest.raises(RunLocked, match="run_a"):
+            runner(base).run()
+    lock.write_text(json.dumps({"pid": 999_999_999, "run_id": "crashed"}))  # no such process
+    assert runner(base).run().status == "succeeded"
+    assert not lock.exists()
+
+
+def test_cli_run_runs_and_run_status(base, capsys):
+    paths = make_paths(base)
+    args = ["--raw-root", str(paths.raw), "--staging-root", str(paths.staging),
+            "--current-root", str(paths.current), "--warehouse-path", str(paths.warehouse),
+            "--runs-root", str(paths.runs)]
+    assert main(args + ["run", "--inbox", str(paths.inbox), "--report-out", str(paths.report)]) == 0
+    assert main(args + ["runs"]) == 0
+    assert main(args + ["run-status"]) == 0
+    out = capsys.readouterr().out
+    assert "succeeded" in out and "publish" in out
