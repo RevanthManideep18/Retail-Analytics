@@ -1,0 +1,11 @@
+# Local DuckDB warehouse. No credentials: the database is a file.
+retail_warehouse:
+  target: local
+  outputs:
+    local:
+      type: duckdb
+      path: "{{ env_var('RW_WAREHOUSE_PATH') }}"
+      threads: 1  # sequential, to stay comfortable on 8 GB
+      settings:
+        memory_limit: "2GB"
+        TimeZone: "UTC"

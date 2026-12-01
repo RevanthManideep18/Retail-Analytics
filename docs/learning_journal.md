@@ -132,3 +132,22 @@ All results are from real runs. Environment: macOS 27.0.1, Apple M5, 16 GB RAM (
 - The learner skipped the hands-on exercise.
 
 **Next:** Milestone 5, dbt foundations: sources, staging models, tests and contracts on top of the current layer.
+
+## Milestone 5: dbt foundations (2026-12-01)
+
+**Decisions** (ADR 0009)
+
+- `dbt/` project; warehouse at `data/warehouse/retail.duckdb`. Run through `python -m retail_warehouse dbt …`, which passes absolute paths as environment variables and keeps dbt offline.
+- Sources read Parquet directly (`external_location`): `current.sales_lines` and `staging.rejected_lines`.
+- Two thin staging views with enforced contracts. A pytest test keeps the dbt contract equal to the JSON staging contract.
+- Tests in layers: built-in, our own `expression_is_true` (NULL counts as failure), two singular tests for the Milestone 4 rules, a unit test, and a `warn`-level test for missing customers.
+
+**What we saw**
+
+- Real build: PASS=30, WARN=1 (30 sales without a customer), ERROR=0. dbt's work took 0.6 s, 3.8 s with startup; peak ≈ 200 MiB.
+- First attempt: the unit test errored, and dbt **skipped all 22 checks downstream** of `stg_sales_lines`. dbt couldn't build mock input because a Parquet source has no table to read columns from. Fixed with typed SQL input.
+- Breaking things on purpose (pytest): a second copy of invoice 900002 failed `assert_one_version_per_invoice` and `unique line_key`, but **`unique source_row_id` passed**, because each copy has its own row ID. A type change (`quantity::bigint`) was stopped by the contract.
+- **The big one:** with the Milestone 4 backfill pending (December stale by £11.70), **all 31 dbt checks passed**. `verify-current` caught it. Rule tests can't see what's missing; that needs reconciliation (Milestone 8).
+- Gotcha: dbt-duckdb keeps its connection open in-process, so opening the same file `read_only` in that process fails.
+
+**Result:** 84 tests passed (4 new pytest tests; dbt itself runs 31 checks).

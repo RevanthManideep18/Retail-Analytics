@@ -28,7 +28,7 @@ Everything runs locally and **sequentially** (one heavy stage at a time) to stay
 | 2 | Contracts and row identity: Decimal parsing, stable source-row IDs, accept/reject reasons, timestamp rules | **implemented** |
 | 3 | Partitioned Parquet staging, idempotent partition rewrites | **implemented** |
 | 4 | Incremental loads: watermark + lookback, corrections, bounded backfill | **implemented** |
-| 5 | dbt foundations: sources, staging models, tests, contracts | planned |
+| 5 | dbt foundations: sources, staging models, tests, contracts | **implemented** |
 | 6 | Dimensional model: date, product, sales-line fact; grain of every table; money and cancellation rules | planned |
 | 7 | SCD Type 2 customers from a synthetic change feed; historical joins; overlap tests | planned |
 | 8 | Marts, reconciliation, SQL examples, compact report | planned |
@@ -113,6 +113,24 @@ verify-current   → compare published rows with a full rebuild (EXCEPT ALL, eve
 | new or late rows | published | pending backfill |
 | corrected invoice | published, described line by line | pending backfill |
 | correction with a rejected line | last valid version kept, unresolved correction | same |
+
+## Implemented now (Milestone 5)
+
+```
+python -m retail_warehouse dbt build      (dbt_runner.py: absolute paths via env vars, offline)
+  sources (Parquet via external_location, nothing copied)
+    current.sales_lines     ← data/current/sales_lines/invoice_month=*/data.parquet
+    staging.rejected_lines  ← data/staging/rejected_lines/*.parquet
+  models (views, schema main_staging, contracts enforced)
+    stg_sales_lines         one line of the latest valid version of an invoice
+    stg_rejected_lines      one rejected record, raw text pulled out of JSON
+  tests: 28 data tests (built-in, own generic, singular, 1 warn) + 1 unit test
+→ data/warehouse/retail.duckdb
+```
+
+| What dbt tests catch | What they can't |
+|---|---|
+| rule breaks inside the data (amount ≠ qty × price, two versions of an invoice, unknown codes, type drift) | data that is missing or stale (a pending backfill passes every test): needs reconciliation, Milestone 8 |
 
 ## Future production extensions (not implemented)
 

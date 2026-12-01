@@ -56,3 +56,15 @@ Terms are added when a milestone first uses them.
 | **Backfill** | Deliberately reprocessing a past range. Here it's *bounded*: an explicit month range of at most 24 months. | M4 |
 | **Pending backfill** | Months that new files changed but the incremental window didn't cover. Remembered and reported until a backfill fixes them. | M4 |
 | **At-least-once + idempotent** | Work may run twice after a crash, but running twice gives the same result, so the effect is exactly once. | M4 |
+| **dbt** | A tool that builds tables and views from SQL `SELECT` files, works out their order, and tests the results. | M5 |
+| **Model** | One `.sql` file in dbt; it becomes a view or table. | M5 |
+| **Source** | Data dbt reads but doesn't build (here: our Parquet files). Referenced with `source()`. | M5 |
+| **`ref()`** | How one model refers to another. dbt builds the dependency graph (DAG) from these. | M5 |
+| **DAG** | Directed acyclic graph: the order models and tests must run in. A failure skips everything downstream. | M5 |
+| **Materialization** | How a model is stored: `view` (a saved query) or `table` (stored rows). | M5 |
+| **Model contract** | Declared column names and types that dbt enforces at build time. | M5 |
+| **Data test** | A query that returns failing rows; zero rows means pass. Runs against real data. | M5 |
+| **Generic / singular test** | Generic: reusable with arguments (`unique`, `expression_is_true`). Singular: one specific SQL file. | M5 |
+| **Unit test (dbt)** | Checks a model's logic against hand-written input rows, without real data. | M5 |
+| **Test severity** | `error` fails the build; `warn` reports but continues. For conditions that are expected but worth watching. | M5 |
+| **Reconciliation** | Comparing data with an independent reference (counts, sums, a rebuild). Catches missing or stale data that rule tests can't. | M5 (preview) |

@@ -8,6 +8,7 @@
     python -m retail_warehouse inspect-staging
     python -m retail_warehouse refresh-current [--full | --backfill-from YYYY-MM --backfill-to YYYY-MM]
     python -m retail_warehouse verify-current
+    python -m retail_warehouse dbt [build | test | run | ...]
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from retail_warehouse.current import (
     refresh_current,
     verify_current,
 )
+from retail_warehouse.dbt_runner import run_dbt
 from retail_warehouse.ingest import IngestionError, Manifest, ingest_file, verify_raw
 from retail_warehouse.stage import (
     StagingContract,
@@ -47,6 +49,7 @@ CONTRACTS_DIR = PROJECT_ROOT / "contracts"
 RAW_ROOT = PROJECT_ROOT / "data" / "raw"
 STAGING_ROOT = PROJECT_ROOT / "data" / "staging"
 CURRENT_ROOT = PROJECT_ROOT / "data" / "current"
+WAREHOUSE_PATH = PROJECT_ROOT / "data" / "warehouse" / "retail.duckdb"
 FIXTURE_DIR = PROJECT_ROOT / "data" / "fixtures"
 FIXTURE_PATH = FIXTURE_DIR / f"online_retail_synthetic_v{fixtures.FIXTURE_VERSION}.csv"
 MALFORMED_PATH = FIXTURE_DIR / f"online_retail_synthetic_malformed_v{fixtures.MALFORMED_VERSION}.csv"
@@ -179,6 +182,21 @@ def cmd_verify_current(args: argparse.Namespace) -> int:
     return 1
 
 
+def cmd_dbt(args: argparse.Namespace) -> int:
+    dbt_args = args.dbt_args or ["build"]
+    if dbt_args[0] == "--":
+        dbt_args = dbt_args[1:]
+    result = run_dbt(
+        dbt_args,
+        current_root=args.current_root,
+        staging_root=args.staging_root,
+        warehouse_path=args.warehouse_path,
+    )
+    if result.exception is not None:
+        logger.error("dbt could not run: %s", result.exception)
+    return 0 if result.success else 1
+
+
 def cmd_inspect_staging(args: argparse.Namespace) -> int:
     sales = args.staging_root / "sales_lines"
     if not any(sales.glob("invoice_month=*/*.parquet")):
@@ -252,6 +270,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--raw-root", type=Path, default=RAW_ROOT)
     parser.add_argument("--staging-root", type=Path, default=STAGING_ROOT)
     parser.add_argument("--current-root", type=Path, default=CURRENT_ROOT)
+    parser.add_argument("--warehouse-path", type=Path, default=WAREHOUSE_PATH)
     commands = parser.add_subparsers(dest="command", required=True)
 
     generate = commands.add_parser("generate-fixture", help="write the deterministic synthetic CSV")
@@ -270,6 +289,10 @@ def build_parser() -> argparse.ArgumentParser:
     refresh.add_argument("--backfill-to", metavar="YYYY-MM", help="last month of a bounded backfill")
     refresh.add_argument("--lookback-days", type=int, default=DEFAULT_LOOKBACK_DAYS)
     refresh.set_defaults(handler=cmd_refresh_current)
+
+    dbt = commands.add_parser("dbt", help="run dbt (default: build = run models + all tests)")
+    dbt.add_argument("dbt_args", nargs=argparse.REMAINDER, help="passed to dbt, e.g. build, test, run")
+    dbt.set_defaults(handler=cmd_dbt)
 
     commands.add_parser(
         "verify-current", help="compare the current layer with a full rebuild"

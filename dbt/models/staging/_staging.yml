@@ -1,0 +1,180 @@
+version: 2
+
+models:
+  - name: stg_sales_lines
+    description: >
+      One row per line of the latest valid version of an invoice (grain).
+      Thin layer over source('current', 'sales_lines'). Column types must
+      match contracts/sales_line_staging.v1.json (checked by pytest).
+    config:
+      contract:
+        enforced: true
+    data_tests:
+      - expression_is_true:
+          name: stg_sales_lines_amount_is_quantity_times_price
+          arguments:
+            expression: "line_amount = quantity * unit_price"
+      - expression_is_true:
+          name: stg_sales_lines_month_matches_partition_folder
+          arguments:
+            expression: "invoice_month = partition_month"
+      - expression_is_true:
+          name: stg_sales_lines_cancellations_have_negative_quantity
+          arguments:
+            expression: "invoice_type <> 'cancellation' or quantity < 0"
+      - expression_is_true:
+          name: stg_sales_lines_negative_price_only_on_adjustments
+          arguments:
+            expression: "unit_price >= 0 or invoice_type = 'adjustment'"
+    columns:
+      - name: source_row_id
+        data_type: varchar
+        data_tests: [unique, not_null]
+      - name: source_file_sha256
+        data_type: varchar
+        data_tests: [not_null]
+      - name: source_record_number
+        data_type: integer
+      - name: ingestion_id
+        data_type: varchar
+      - name: line_key
+        data_type: varchar
+        description: invoice|stock code|occurrence. Unique here because only one version of each invoice is current.
+        data_tests: [unique, not_null]
+      - name: invoice_no
+        data_type: varchar
+        data_tests: [not_null]
+      - name: invoice_type
+        data_type: varchar
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [sale, cancellation, adjustment]
+      - name: stock_code
+        data_type: varchar
+      - name: product_category
+        data_type: varchar
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [product, non_product, unrecognized]
+      - name: description
+        data_type: varchar
+      - name: quantity
+        data_type: integer
+        data_tests: [not_null]
+      - name: unit_price
+        data_type: decimal(18,3)
+        data_tests: [not_null]
+      - name: line_amount
+        data_type: decimal(18,3)
+        data_tests: [not_null]
+      - name: currency
+        data_type: varchar
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [GBP]
+      - name: invoice_ts_local
+        data_type: timestamp
+      - name: invoice_ts_utc
+        data_type: timestamp with time zone
+      - name: invoice_date_local
+        data_type: date
+        data_tests: [not_null]
+      - name: invoice_month
+        data_type: varchar
+        description: YYYY-MM of the UK business date.
+      - name: partition_month
+        data_type: varchar
+        description: The Parquet folder the row was read from.
+      - name: customer_id
+        data_type: varchar
+        description: NULL for sales without a customer. Expected, so this test only warns.
+        data_tests:
+          - not_null:
+              config:
+                severity: warn
+      - name: country
+        data_type: varchar
+        data_tests: [not_null]
+      - name: flags
+        data_type: varchar[]
+      - name: is_cancellation
+        data_type: boolean
+      - name: is_product
+        data_type: boolean
+      - name: has_customer
+        data_type: boolean
+
+  - name: stg_rejected_lines
+    description: One row per record rejected by Python staging, raw text pulled out of JSON.
+    config:
+      contract:
+        enforced: true
+    data_tests:
+      - expression_is_true:
+          name: stg_rejected_lines_have_at_least_one_reason
+          arguments:
+            expression: "reason_count >= 1"
+    columns:
+      - name: source_row_id
+        data_type: varchar
+        data_tests: [unique, not_null]
+      - name: source_file_sha256
+        data_type: varchar
+      - name: source_record_number
+        data_type: integer
+      - name: ingestion_id
+        data_type: varchar
+      - name: line_key
+        data_type: varchar
+      - name: raw_invoice_no
+        data_type: varchar
+      - name: raw_stock_code
+        data_type: varchar
+      - name: raw_quantity
+        data_type: varchar
+      - name: raw_invoice_date
+        data_type: varchar
+      - name: raw_unit_price
+        data_type: varchar
+      - name: raw_customer_id
+        data_type: varchar
+      - name: raw_country
+        data_type: varchar
+      - name: reasons
+        data_type: varchar[]
+      - name: reason_count
+        data_type: bigint
+
+unit_tests:
+  - name: stg_sales_lines_derives_month_and_flags
+    description: >
+      Logic test with hand-written input (no real data): month comes from the
+      UK business date, and the three booleans follow invoice type, product
+      category and customer. The input is typed SQL because the source is a
+      Parquet file, so dbt can't look up its columns to build a mock table.
+    model: stg_sales_lines
+    given:
+      - input: source('current', 'sales_lines')
+        format: sql
+        rows: |
+          select * from (values
+            ('a', 'f', 1, 'i', 'C900001|90001|1', 'C900001', 'cancellation', '90001', 'product', 'x',
+             -1, 2.550::decimal(18,3), -2.550::decimal(18,3), 'GBP',
+             timestamp '2010-12-31 23:59:00', timestamptz '2010-12-31 23:59:00+00', date '2010-12-31',
+             '90001', 'United Kingdom', []::varchar[], '2010-12'),
+            ('b', 'f', 2, 'i', '900002|POST|1', '900002', 'sale', 'POST', 'non_product', null,
+             1, 18.000::decimal(18,3), 18.000::decimal(18,3), 'GBP',
+             timestamp '2011-01-01 00:00:00', timestamptz '2011-01-01 00:00:00+00', date '2011-01-01',
+             null, 'France', ['missing_customer']::varchar[], '2011-01')
+          ) as t(source_row_id, source_file_sha256, source_record_number, ingestion_id, line_key,
+                 invoice_no, invoice_type, stock_code, product_category, description,
+                 quantity, unit_price, line_amount, currency,
+                 invoice_ts_local, invoice_ts_utc, invoice_date_local,
+                 customer_id, country, flags, invoice_month)
+    expect:
+      rows:
+        - {source_row_id: a, invoice_month: "2010-12", is_cancellation: true, is_product: true, has_customer: true}
+        - {source_row_id: b, invoice_month: "2011-01", is_cancellation: false, is_product: false, has_customer: false}

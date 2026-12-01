@@ -1,0 +1,34 @@
+version: 2
+
+# Sources are data dbt reads but does not build. Ours are Parquet files
+# written by the Python pipeline; dbt-duckdb reads them through
+# `external_location`, so nothing is copied into the database.
+sources:
+  - name: current
+    description: >
+      Latest valid version of every invoice (Milestone 4, ADR 0008), written by
+      `refresh-current`. One Parquet file per UK business month.
+    meta:
+      external_location: >-
+        read_parquet('{{ env_var('RW_CURRENT_ROOT') }}/sales_lines/invoice_month=*/data.parquet',
+        hive_partitioning = true, hive_types_autocast = false)
+    tables:
+      - name: sales_lines
+        description: One accepted line of the latest valid version of an invoice.
+        columns:
+          - name: source_row_id
+            data_tests: [unique, not_null]
+          - name: invoice_month
+            description: Folder (Hive partition) value, read as text.
+
+  - name: staging
+    description: Rows rejected by Python staging (Milestone 2), with original text and reasons.
+    meta:
+      external_location: >-
+        read_parquet('{{ env_var('RW_STAGING_ROOT') }}/rejected_lines/*.parquet')
+    tables:
+      - name: rejected_lines
+        description: One rejected record of one raw file.
+        columns:
+          - name: source_row_id
+            data_tests: [unique, not_null]
