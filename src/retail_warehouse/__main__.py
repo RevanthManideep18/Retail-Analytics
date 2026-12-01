@@ -5,6 +5,7 @@
     python -m retail_warehouse manifest
     python -m retail_warehouse verify-raw
     python -m retail_warehouse stage [--ingestion-id ID]
+    python -m retail_warehouse inspect-staging
 """
 
 from __future__ import annotations
@@ -15,6 +16,8 @@ import sys
 import time
 from pathlib import Path
 
+import duckdb
+
 from retail_warehouse import fixtures
 from retail_warehouse.ingest import IngestionError, Manifest, ingest_file, verify_raw
 from retail_warehouse.stage import (
@@ -22,13 +25,13 @@ from retail_warehouse.stage import (
     StagingError,
     accepted_ingestions,
     stage_ingestion,
-    write_preview,
 )
+from retail_warehouse.staging_store import rejected_lines_sql, sales_lines_sql, write_staging
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CONTRACTS_DIR = PROJECT_ROOT / "contracts"
 RAW_ROOT = PROJECT_ROOT / "data" / "raw"
-STAGING_PREVIEW = PROJECT_ROOT / "data" / "staging_preview"
+STAGING_ROOT = PROJECT_ROOT / "data" / "staging"
 FIXTURE_DIR = PROJECT_ROOT / "data" / "fixtures"
 FIXTURE_PATH = FIXTURE_DIR / f"online_retail_synthetic_v{fixtures.FIXTURE_VERSION}.csv"
 MALFORMED_PATH = FIXTURE_DIR / f"online_retail_synthetic_malformed_v{fixtures.MALFORMED_VERSION}.csv"
@@ -60,19 +63,46 @@ def cmd_stage(args: argparse.Namespace) -> int:
         except StagingError as error:
             logger.error("Staging failed: %s", error)
             return 1
-        summary = write_preview(result, args.out / ingestion_id)
+        written = write_staging(result, args.staging_root, STAGING_CONTRACT)
         logger.info(
-            "Staged %s: %d in → %d accepted, %d rejected in %.3fs",
-            ingestion_id, summary["input_records"], summary["accepted"],
-            summary["rejected"], time.perf_counter() - started,
+            "Staged %s: %d in → %d accepted, %d rejected in %.3fs (peak RSS %.1f MiB)",
+            ingestion_id, result.input_count, written.accepted, written.rejected,
+            time.perf_counter() - started, written.peak_rss_mb,
         )
-        print(f"\n{ingestion_id}: {summary['input_records']} records → "
-              f"{summary['accepted']} accepted, {summary['rejected']} rejected")
-        if summary["reject_reasons"]:
-            print("  reject reasons:", ", ".join(f"{k}={v}" for k, v in summary["reject_reasons"].items()))
-        if summary["flags"]:
-            print("  flags:         ", ", ".join(f"{k}={v}" for k, v in summary["flags"].items()))
-        print(f"  preview:        {args.out / ingestion_id}")
+        print(f"\n{ingestion_id}: {result.input_count} records → "
+              f"{written.accepted} accepted, {written.rejected} rejected")
+        if result.rejected:
+            print("  reject reasons:", ", ".join(f"{k}={v}" for k, v in sorted(result.reason_counts().items())))
+        if result.accepted:
+            print("  flags:         ", ", ".join(f"{k}={v}" for k, v in sorted(result.flag_counts().items())))
+        print("  partitions:    ", ", ".join(f"{m}={n}" for m, n in written.partitions.items()) or "none")
+        for path in written.files_written:
+            print(f"  wrote   {path}")
+        for path in written.files_removed:
+            print(f"  removed {path}")
+    return 0
+
+
+def cmd_inspect_staging(args: argparse.Namespace) -> int:
+    sales = args.staging_root / "sales_lines"
+    if not any(sales.glob("invoice_month=*/*.parquet")):
+        print("no staged sales lines yet; run `stage` first")
+        return 0
+    con = duckdb.connect()
+    con.execute("SET TimeZone = 'UTC'")
+    print("Staged sales lines by partition and source file:")
+    print(con.sql(
+        f"SELECT invoice_month, source_file_sha256[1:16] AS source_file, count(*) AS rows, "
+        f"sum(line_amount) AS amount FROM {sales_lines_sql(args.staging_root)} "
+        f"GROUP BY ALL ORDER BY ALL"
+    ))
+    if any((args.staging_root / "rejected_lines").glob("*.parquet")):
+        print("Rejected lines by reason:")
+        print(con.sql(
+            f"SELECT reason, count(*) AS rows FROM "
+            f"(SELECT unnest(reasons) AS reason FROM {rejected_lines_sql(args.staging_root)}) "
+            f"GROUP BY ALL ORDER BY rows DESC, reason"
+        ))
     return 0
 
 
@@ -124,6 +154,7 @@ def cmd_verify_raw(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m retail_warehouse")
     parser.add_argument("--raw-root", type=Path, default=RAW_ROOT)
+    parser.add_argument("--staging-root", type=Path, default=STAGING_ROOT)
     commands = parser.add_subparsers(dest="command", required=True)
 
     generate = commands.add_parser("generate-fixture", help="write the deterministic synthetic CSV")
@@ -131,10 +162,13 @@ def build_parser() -> argparse.ArgumentParser:
     generate.add_argument("--malformed-out", type=Path, default=MALFORMED_PATH)
     generate.set_defaults(handler=cmd_generate_fixture)
 
-    stage = commands.add_parser("stage", help="validate accepted raw files into typed rows (preview)")
+    stage = commands.add_parser("stage", help="validate accepted raw files into partitioned Parquet")
     stage.add_argument("--ingestion-id", action="append", help="repeatable; default: all accepted")
-    stage.add_argument("--out", type=Path, default=STAGING_PREVIEW)
     stage.set_defaults(handler=cmd_stage)
+
+    commands.add_parser(
+        "inspect-staging", help="row counts per partition and source, reject reasons"
+    ).set_defaults(handler=cmd_inspect_staging)
 
     ingest = commands.add_parser("ingest", help="land one file in the raw layer")
     ingest.add_argument("path", type=Path)

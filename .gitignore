@@ -8,7 +8,6 @@ __pycache__/
 # Generated data (the synthetic fixture in data/fixtures/ IS committed)
 data/raw/
 data/staging/
-data/staging_preview/
 data/warehouse/
 reports/
 *.duckdb

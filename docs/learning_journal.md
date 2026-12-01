@@ -63,4 +63,28 @@ All results are from real runs. Environment: macOS 27.0.1, Apple M5, 16 GB RAM (
 - *Day-first date:* reject only if the format breaks the contract, not merely because it isn't ISO. If the contract declared day-first, `10/12/2010 09:08` should parse as 10 December. Correct in principle. Added in discussion: the rule is already built. `timestamp_format` in `sales_line_staging.v1.json` is `%Y-%m-%d %H:%M:%S`, so the rejection is contract-driven, and changing the format means a new contract version. The real danger is a *mix* of formats in one source, where `10/12` can't be told apart from `12/10`.
 - The learner skipped the hands-on exercise.
 
-**Next:** Milestone 3, partitioned Parquet staging. Write accepted rows to `data/staging/sales_lines/invoice_month=YYYY-MM/`, rewrite partitions idempotently, and keep rejects in their own table.
+## Milestone 3: partitioned Parquet staging (2026-11-30)
+
+**Decisions** (ADR 0007)
+
+- One Parquet file per (month, source file), under Hive-style `invoice_month=YYYY-MM/` folders. Re-staging replaces only that source's parts.
+- Partition by month, not day, to avoid the small files problem.
+- Rejects get their own Parquet file per source, with the original text as JSON.
+- Parquet column types come from the staging contract.
+- Typed hand-off through JSON Lines + `read_json(columns=…)` instead of `executemany`.
+- `memory_limit = '2GB'` per DuckDB connection; peak RSS and elapsed time are logged per source.
+
+**What we measured and saw**
+
+- 50,000-row load: `executemany` 42.25 s vs `read_json` 0.02 s, identical tables.
+- DuckDB 1.5.5 writes byte-identical Parquet for identical input.
+- Staged fixture v1 into 4 months (2010-12 = 109, 2011-01 = 65, 2011-03 = 1, 2011-10 = 1). The malformed file added 1 December row and 14 rejects. December has 2 part files.
+- Re-staging both sources: byte-identical files, 177 rows (not doubled).
+- Reconciliation: sales 174 lines / 80,502.305 = Milestone 2's 173 / 80,499.755 + the control row's 2.550.
+- Pruning: `EXPLAIN ANALYZE` read 5 files without a filter and 1 with `invoice_month = '2011-03'`.
+- Parquet (24,863 bytes in 6 files) was larger than the CSVs (16,437 bytes): per-file overhead at tiny scale.
+- Staging took about 0.02 s per source; peak RSS about 60 MiB.
+
+**Result:** 60 tests passed (10 new). The test run was interrupted once (exit code 137) and passed in 0.82 s when re-run.
+
+**Next:** Milestone 4, incremental loads: watermark + lookback, late arrivals, corrections that supersede earlier versions by `line_key`, bounded backfills, and the limits of watermarks.

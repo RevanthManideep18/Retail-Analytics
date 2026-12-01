@@ -25,7 +25,7 @@ Everything runs locally and **sequentially** (one heavy stage at a time) to stay
 |---|---|---|
 | 1 | Raw landing: deterministic fixture, content-addressed storage, manifest, repeated-ingestion detection, schema versions | **implemented** |
 | 2 | Contracts and row identity: Decimal parsing, stable source-row IDs, accept/reject reasons, timestamp rules | **implemented** |
-| 3 | Partitioned Parquet staging, idempotent partition rewrites | planned |
+| 3 | Partitioned Parquet staging, idempotent partition rewrites | **implemented** |
 | 4 | Incremental loads: watermark + lookback, corrections, bounded backfill | planned |
 | 5 | dbt foundations: sources, staging models, tests, contracts | planned |
 | 6 | Dimensional model: date, product, sales-line fact; grain of every table; money and cancellation rules | planned |
@@ -61,8 +61,23 @@ manifest (status = accepted only) → stored raw CSV → for each CSV record:
     validate against contracts/sales_line_staging.v1.json
       ├─ any reject reason → rejected (original text + every reason)
       └─ otherwise         → accepted (typed: int, Decimal, local + UTC timestamps, flags)
-→ data/staging_preview/<ingestion_id>/{accepted,rejected}.jsonl + summary.json
 ```
+
+## Implemented now (Milestone 3)
+
+```
+StagingResult ─► typed JSON Lines (decimals as text) ─► DuckDB read_json(columns from contract)
+   ├─ per invoice_month: COPY … ORDER BY source_record_number → temp.parquet → atomic rename
+   │     data/staging/sales_lines/invoice_month=YYYY-MM/part-<sha16>.parquet
+   ├─ rejects → data/staging/rejected_lines/part-<sha16>.parquet
+   ├─ remove this source's parts in months it no longer produces
+   └─ append data/staging/staging_log.jsonl (counts, partitions, files, seconds, peak RSS)
+```
+
+| Table | Grain | Partitioned by |
+|---|---|---|
+| `sales_lines` | one accepted record of one raw file | `invoice_month` (UK business month) |
+| `rejected_lines` | one rejected record of one raw file | not partitioned (one file per source) |
 
 **Staging grain:** one row per data record of one accepted raw file. Identical records stay separate rows.
 

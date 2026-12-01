@@ -37,3 +37,11 @@ Terms are added when a milestone first uses them.
 | **fold** | Python's way to choose between the two meanings of a repeated local time (0 = earlier, 1 = later). | M2 |
 | **Business date** | The local calendar date a sale belongs to, used for daily reporting. | M2 |
 | **Idempotent** | Running an operation again gives the same result. Re-staging the same file gives byte-identical output. | M2 |
+| **Parquet** | A columnar file format that stores types (for example DECIMAL(18,3)) and statistics inside the file. | M3 |
+| **Columnar storage** | Storing each column's values together, so a query reads only the columns it needs. | M3 |
+| **Partition** | One folder of a table, holding rows that share a key value (here: `invoice_month=2010-12`). | M3 |
+| **Partition pruning** | Skipping folders that can't match a filter. Seen as "Total Files Read: 1" in `EXPLAIN ANALYZE`. | M3 |
+| **Small files problem** | Many tiny files cost more in metadata and opening time than the data itself. A reason to partition by month, not day. | M3 |
+| **Atomic rename** | `os.replace` swaps a finished temp file into place in one step; readers never see a half-written file. | M3 |
+| **Typed hand-off** | Passing rows between tools in a format whose types are declared, not guessed (JSON Lines + explicit `read_json` columns). | M3 |
+| **Peak RSS** | The most physical memory a process used. Logged as a measurement, not a limit. | M3 |

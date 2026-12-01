@@ -4,7 +4,7 @@ A production-inspired, local batch data platform for learning data engineering. 
 
 Built with Python, DuckDB, Parquet, dbt and pytest. The default path needs no cloud, credentials, Docker or network: it runs on a deterministic **synthetic** fixture. The real [UCI Online Retail](https://doi.org/10.24432/C5BW33) dataset (CC BY 4.0) will be an optional download in a later milestone. See [docs/sources.md](docs/sources.md) for attribution.
 
-**Status: Milestones 1–2 of 10 are implemented (raw landing; contracts and row identity).** See [docs/architecture.md](docs/architecture.md) for the full plan.
+**Status: Milestones 1–3 of 10 are implemented (raw landing; contracts and row identity; partitioned Parquet staging).** See [docs/architecture.md](docs/architecture.md) for the full plan.
 
 ## Setup
 
@@ -27,13 +27,30 @@ Pinned: DuckDB 1.5.5, dbt-core 1.12.7, dbt-duckdb 1.11.1, pytest 9.2.0. `require
 .venv/bin/python -m retail_warehouse ingest --source-name online_retail_synthetic data/fixtures/online_retail_synthetic_malformed_v1.csv
 .venv/bin/python -m retail_warehouse manifest               # list every ingestion attempt
 .venv/bin/python -m retail_warehouse verify-raw             # re-hash stored files against the manifest
-.venv/bin/python -m retail_warehouse stage                  # validate all accepted files → data/staging_preview/
-.venv/bin/python -m pytest                                  # 50 offline tests
+.venv/bin/python -m retail_warehouse stage                  # validate accepted files → partitioned Parquet in data/staging/
+.venv/bin/python -m retail_warehouse inspect-staging        # rows per month and source file, reject reasons
+.venv/bin/python -m pytest                                  # 60 offline tests
 ```
 
 `ingest` exit codes: `0` accepted or repeated (safe no-op), `2` stored but rejected (schema or encoding), `1` nothing recorded (missing file, unknown source).
 
-`stage` validates every record against [`contracts/sales_line_staging.v1.json`](contracts/sales_line_staging.v1.json): typed values, exact `Decimal` money, UK local time plus UTC, 12 reject reasons and 13 quality flags. Each row gets a `source_row_id` (file hash + record number) and a `line_key` (invoice | stock code | occurrence). Output is a JSON Lines preview; Milestone 3 replaces it with partitioned Parquet.
+`stage` validates every record against [`contracts/sales_line_staging.v1.json`](contracts/sales_line_staging.v1.json): typed values, exact `Decimal` money, UK local time plus UTC, 12 reject reasons and 13 quality flags. Each row gets a `source_row_id` (file hash + record number) and a `line_key` (invoice | stock code | occurrence).
+
+Staged rows are written as Parquet, one file per UK business month per source file:
+
+```
+data/staging/sales_lines/invoice_month=2010-12/part-<file sha256[:16]>.parquet
+data/staging/rejected_lines/part-<file sha256[:16]>.parquet
+data/staging/staging_log.jsonl        # counts, partitions, files, seconds, peak memory per run
+```
+
+Re-staging a file replaces only its own parts and produces byte-identical Parquet. Query it directly:
+
+```sql
+SELECT invoice_month, invoice_type, count(*), sum(line_amount)
+FROM read_parquet('data/staging/sales_lines/invoice_month=*/*.parquet', hive_partitioning = true)
+GROUP BY ALL ORDER BY ALL;
+```
 
 ## The synthetic fixture
 
@@ -66,6 +83,6 @@ A second synthetic file, `data/fixtures/online_retail_synthetic_malformed_v1.csv
 - [Architecture and plan](docs/architecture.md)
 - [Glossary](docs/glossary.md)
 - [Learning journal](docs/learning_journal.md)
-- Architecture decision records: [0001 environment](docs/adr/0001-python-environment-and-lockfile.md), [0002 dbt and DuckDB versions](docs/adr/0002-dbt-core-v1-with-duckdb-1-5.md), [0003 raw layer](docs/adr/0003-content-addressed-raw-layer.md), [0004 timestamps](docs/adr/0004-timestamps-uk-local-time.md), [0005 row identity](docs/adr/0005-row-identity.md), [0006 money](docs/adr/0006-money-as-decimal.md)
+- Architecture decision records: [0001 environment](docs/adr/0001-python-environment-and-lockfile.md), [0002 dbt and DuckDB versions](docs/adr/0002-dbt-core-v1-with-duckdb-1-5.md), [0003 raw layer](docs/adr/0003-content-addressed-raw-layer.md), [0004 timestamps](docs/adr/0004-timestamps-uk-local-time.md), [0005 row identity](docs/adr/0005-row-identity.md), [0006 money](docs/adr/0006-money-as-decimal.md), [0007 Parquet staging](docs/adr/0007-partitioned-parquet-staging.md)
 - [Data sources and attribution](docs/sources.md)
 - Contracts: [`contracts/online_retail_raw.v1.json`](contracts/online_retail_raw.v1.json), [`contracts/sales_line_staging.v1.json`](contracts/sales_line_staging.v1.json), [`contracts/sources.json`](contracts/sources.json)

@@ -233,10 +233,10 @@ def test_preview_writes_decimals_as_text(tmp_path, fixture_result):
 
 
 def test_cli_stage_all_accepted(tmp_path, capsys):
-    raw, out = tmp_path / "raw", tmp_path / "preview"
+    roots = ["--raw-root", str(tmp_path / "raw"), "--staging-root", str(tmp_path / "staging")]
     for path in (fixtures.write_fixture(tmp_path / "a.csv"), fixtures.write_malformed_fixture(tmp_path / "b.csv")):
-        assert main(["--raw-root", str(raw), "ingest", "--source-name", "online_retail_synthetic", str(path)]) == 0
-    assert main(["--raw-root", str(raw), "stage", "--out", str(out)]) == 0
+        assert main(roots + ["ingest", "--source-name", "online_retail_synthetic", str(path)]) == 0
+    assert main(roots + ["stage"]) == 0
     printed = capsys.readouterr().out
     assert "176 records → 176 accepted, 0 rejected" in printed
     assert "15 records → 1 accepted, 14 rejected" in printed
