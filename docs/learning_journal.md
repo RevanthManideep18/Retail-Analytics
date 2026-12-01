@@ -87,7 +87,15 @@ All results are from real runs. Environment: macOS 27.0.1, Apple M5, 16 GB RAM (
 
 **Result:** 60 tests passed (10 new). The test run was interrupted once (exit code 137) and passed in 0.82 s when re-run.
 
-**Review:** the learner hasn't answered the two Milestone 3 questions yet (small files; summing a folder that holds two versions of December).
+**Review (learner's answers, given after Milestone 4):**
+
+- *Small files:* each Parquet file carries fixed overhead (schema, footer metadata, compression structures), which outweighs columnar compression when a file holds a few rows; that explains 24,863 vs 16,437 bytes. Many files also slow queries: the engine must list, open and read metadata for each and plan the scan. Daily files fit when each day still produces reasonably sized files and reports filter or reprocess by day; otherwise use monthly files or periodic compaction. Correct.
+  - Added in discussion: a common rule of thumb is files of roughly 100 MB to 1 GB. Even the full UCI dataset (about 50,000 rows here) is a few MB in total, so monthly is already generous at this scale.
+- *Two versions of December:* summing the folder counts both versions: lines present in both are double counted, and old values sit alongside corrected ones. Keeping the latest needs a way to know which records are the same logical data and which version is newer: a stable line identifier, version ordering, and a rule for removed lines; invoice + product isn't unique when a product repeats. Milestone 4 instead treats each file as a snapshot of an invoice and keeps the latest snapshot, which needs only the invoice ID and reliable ordering. Correct.
+  - Added in discussion: lines *removed* by a correction are the subtle case, since they would still be counted from the old file. Reliable ordering here means manifest order, not file timestamps.
+- *Why keep every staging version?* Staging keeps earlier and rejected versions, so corrections are auditable (what was sent, when, old vs new), unexpected totals can be investigated, and the current layer can be rebuilt if its rules change. The current layer answers "what should reports use now?"; staging keeps the evidence behind that answer. Correct.
+  - Added in discussion: the *original* evidence is raw (exact bytes, never edited). Staging is a typed, derived copy that can be regenerated from raw. It's worth keeping because rebuilding or comparing versions is a fast SQL query rather than a re-parse of every CSV.
+- The learner skipped the hands-on exercise.
 
 ## Milestone 4: incremental loads (2026-12-01)
 
