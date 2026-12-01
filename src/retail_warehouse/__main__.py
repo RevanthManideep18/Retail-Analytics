@@ -68,6 +68,9 @@ def cmd_generate_fixture(args: argparse.Namespace) -> int:
     for name, rows in fixtures.DELIVERIES.items():
         path = fixtures.write_delivery(name, args.out.parent / fixtures.delivery_filename(name))
         print(f"SYNTHETIC delivery {name} written to {path} ({len(rows)} rows)")
+    for name, rows in fixtures.CUSTOMER_CHANGES.items():
+        path = fixtures.write_customer_changes(name, args.out.parent / fixtures.customer_changes_filename(name))
+        print(f"SYNTHETIC customer changes {name} written to {path} ({len(rows)} rows)")
     return 0
 
 
@@ -191,6 +194,7 @@ def cmd_dbt(args: argparse.Namespace) -> int:
         current_root=args.current_root,
         staging_root=args.staging_root,
         warehouse_path=args.warehouse_path,
+        raw_root=args.raw_root,
     )
     if result.exception is not None:
         logger.error("dbt could not run: %s", result.exception)

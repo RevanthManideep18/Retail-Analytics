@@ -32,3 +32,21 @@ sources:
         columns:
           - name: source_row_id
             data_tests: [unique, not_null]
+
+  - name: raw
+    description: >
+      The raw layer itself (Milestone 1). The customer change feed is read
+      straight from its stored CSVs, but only files the manifest marks
+      `accepted`: a file rejected for its schema is stored in the same place.
+    tables:
+      - name: manifest
+        description: One line per ingestion attempt (data/raw/manifest.jsonl).
+        meta:
+          external_location: >-
+            read_json('{{ env_var('RW_RAW_ROOT') }}/manifest.jsonl', format = 'newline_delimited')
+      - name: customer_changes
+        description: Every stored customer-change CSV, all values as text, with its file path.
+        meta:
+          external_location: >-
+            read_csv('{{ env_var('RW_RAW_ROOT') }}/customer_changes_synthetic/sha256-*/*.csv',
+            header = true, all_varchar = true, filename = true)

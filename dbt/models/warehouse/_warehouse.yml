@@ -73,6 +73,63 @@ models:
       - name: line_count
         data_type: bigint
 
+  - name: dim_customer
+    description: >
+      Grain: one row per version of a customer's tracked attributes (country,
+      segment), SCD Type 2. Half-open UTC intervals [valid_from, valid_to).
+      Each feed customer starts with a "not yet known" version (identity kept,
+      attributes unknown) until their first record. Plus inferred customers
+      (buy but never in the feed) and one unknown member.
+    config:
+      contract:
+        enforced: true
+    data_tests:
+      - expression_is_true:
+          name: dim_customer_valid_from_before_valid_to
+          arguments:
+            expression: "valid_from < valid_to"
+      - expression_is_true:
+          name: dim_customer_has_no_inferred_customers
+          arguments:
+            expression: "not is_inferred"
+          config:
+            severity: warn  # customer 90012 buys but isn't in the feed
+    columns:
+      - name: customer_key
+        data_type: varchar
+        description: md5(customer_id | valid_from)[:16]; 'unknown' for the unknown member
+        data_tests: [unique, not_null]
+      - name: customer_id
+        data_type: varchar
+      - name: country
+        data_type: varchar
+      - name: segment
+        data_type: varchar
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [retail, wholesale, unknown]
+      - name: valid_from
+        data_type: timestamp with time zone
+        data_tests: [not_null]
+      - name: valid_to
+        data_type: timestamp with time zone
+        data_tests: [not_null]
+      - name: recorded_effective_at
+        data_type: timestamp with time zone
+        description: the feed's own instant (NULL for not-yet-known, inferred and unknown rows)
+      - name: version_number
+        data_type: integer
+      - name: is_current
+        data_type: boolean
+      - name: is_not_yet_known
+        data_type: boolean
+        description: the version before the customer's first feed record; attributes unknown
+      - name: is_inferred
+        data_type: boolean
+      - name: is_unknown_member
+        data_type: boolean
+
   - name: fct_sales_lines
     description: >
       Grain: one row per line of the latest valid version of an invoice (same
@@ -117,6 +174,15 @@ models:
               arguments:
                 to: ref('dim_product')
                 field: product_key
+      - name: customer_key
+        data_type: varchar
+        description: the dim_customer version valid at invoice_ts_utc; 'unknown' when the sale has no customer
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_customer')
+                field: customer_key
       - name: customer_id
         data_type: varchar
       - name: invoice_no
@@ -184,3 +250,35 @@ unit_tests:
       rows:
         - {stock_code: "90007", description: GLASS STAR CANDLE, description_variants: 2, first_seen_date: "2010-12-01", last_seen_date: "2010-12-03", line_count: 3}
         - {stock_code: "90001", description: RED HEART LANTERN, description_variants: 2, first_seen_date: "2010-12-04", last_seen_date: "2010-12-06", line_count: 3}
+
+  - name: dim_customer_builds_history_from_messy_events
+    description: >
+      Duplicates count once, a no-op change adds no version, a late event
+      that is earlier than a known one slots in before it, a correction from
+      a newer file wins, and a customer who only appears in sales is inferred.
+    model: dim_customer
+    given:
+      - input: ref('stg_customer_changes')
+        rows:
+          - {customer_id: "90006", effective_at_utc: "2010-11-01 00:00:00+00", country: France, segment: retail, file_rank: 1, reject_reasons: "[]"}
+          - {customer_id: "90006", effective_at_utc: "2010-11-01 00:00:00+00", country: France, segment: retail, file_rank: 1, reject_reasons: "[]"}
+          - {customer_id: "90006", effective_at_utc: "2010-12-15 00:00:00+00", country: France, segment: retail, file_rank: 1, reject_reasons: "[]"}
+          - {customer_id: "90006", effective_at_utc: "2011-01-10 00:00:00+00", country: Belgium, segment: retail, file_rank: 1, reject_reasons: "[]"}
+          - {customer_id: "90006", effective_at_utc: "2010-12-24 00:00:00+00", country: Netherlands, segment: retail, file_rank: 2, reject_reasons: "[]"}
+          - {customer_id: "90007", effective_at_utc: "2010-12-15 00:00:00+00", country: EIRE, segment: wholesale, file_rank: 1, reject_reasons: "[]"}
+          - {customer_id: "90007", effective_at_utc: "2010-12-15 00:00:00+00", country: EIRE, segment: retail, file_rank: 2, reject_reasons: "[]"}
+          - {customer_id: "90008", effective_at_utc: "2010-12-15 00:00:00+00", country: Spain, segment: retail, file_rank: 2, reject_reasons: "['invalid_customer_id']"}
+      - input: ref('stg_sales_lines')
+        rows:
+          - {customer_id: "90012"}
+          - {customer_id: null}
+    expect:
+      rows:
+        - {customer_id: "90006", version_number: 1, country: null, segment: unknown, valid_from: "1900-01-01 00:00:00+00", valid_to: "2010-11-01 00:00:00+00", is_current: false, is_not_yet_known: true, is_inferred: false}
+        - {customer_id: "90006", version_number: 2, country: France, segment: retail, valid_from: "2010-11-01 00:00:00+00", valid_to: "2010-12-24 00:00:00+00", is_current: false, is_not_yet_known: false, is_inferred: false}
+        - {customer_id: "90006", version_number: 3, country: Netherlands, segment: retail, valid_from: "2010-12-24 00:00:00+00", valid_to: "2011-01-10 00:00:00+00", is_current: false, is_not_yet_known: false, is_inferred: false}
+        - {customer_id: "90006", version_number: 4, country: Belgium, segment: retail, valid_from: "2011-01-10 00:00:00+00", valid_to: "9999-12-31 00:00:00+00", is_current: true, is_not_yet_known: false, is_inferred: false}
+        - {customer_id: "90007", version_number: 1, country: null, segment: unknown, valid_from: "1900-01-01 00:00:00+00", valid_to: "2010-12-15 00:00:00+00", is_current: false, is_not_yet_known: true, is_inferred: false}
+        - {customer_id: "90007", version_number: 2, country: EIRE, segment: retail, valid_from: "2010-12-15 00:00:00+00", valid_to: "9999-12-31 00:00:00+00", is_current: true, is_not_yet_known: false, is_inferred: false}
+        - {customer_id: "90012", version_number: 1, country: null, segment: unknown, valid_from: "1900-01-01 00:00:00+00", valid_to: "9999-12-31 00:00:00+00", is_current: true, is_not_yet_known: false, is_inferred: true}
+        - {customer_id: null, version_number: 1, country: null, segment: unknown, valid_from: "1900-01-01 00:00:00+00", valid_to: "9999-12-31 00:00:00+00", is_current: true, is_not_yet_known: false, is_inferred: false}

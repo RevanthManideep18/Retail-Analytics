@@ -42,6 +42,17 @@ def test_delivery_rows_are_recognisably_synthetic():
             assert "SYNTHETIC" in row[2]
 
 
+def test_committed_customer_changes_match_the_generator():
+    for name in fixtures.CUSTOMER_CHANGES:
+        path = ROOT / "data" / "fixtures" / fixtures.customer_changes_filename(name)
+        assert path.read_bytes() == fixtures.render_customer_changes_csv(name)
+
+
+def test_customer_change_header_matches_its_raw_contract():
+    contract = json.loads((ROOT / "contracts" / "customer_changes_raw.v1.json").read_text())
+    assert fixtures.CUSTOMER_CHANGES_HEADER == [c["name"] for c in contract["columns"]]
+
+
 def test_malformed_rows_are_recognisably_synthetic():
     for _, row in fixtures.MALFORMED_ROWS:
         assert row[2] == "" or "SYNTHETIC" in row[2]

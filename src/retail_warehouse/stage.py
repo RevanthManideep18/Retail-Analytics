@@ -343,6 +343,8 @@ def stage_ingestion(raw_root: Path, ingestion_id: str, contract: StagingContract
     record = records.get(ingestion_id)
     if record is None:
         raise StagingError(f"no manifest record {ingestion_id!r}")
+    if record["contract"] != SALES_RAW_CONTRACT:
+        raise StagingError(f"{ingestion_id} is a {record['contract']!r} file, not sales; dbt reads it")
     if record["status"] != "accepted":
         hint = f" (already stored by {record['duplicate_of']})" if record.get("duplicate_of") else ""
         raise StagingError(
@@ -351,11 +353,16 @@ def stage_ingestion(raw_root: Path, ingestion_id: str, contract: StagingContract
     return stage_file(raw_root / record["stored_path"], ingestion_id, record["sha256"], contract)
 
 
+SALES_RAW_CONTRACT = "online_retail_raw"
+
+
 def accepted_ingestions(raw_root: Path) -> list[str]:
+    """Accepted sales files. Other sources (the customer change feed) are
+    read by dbt, not by Python staging."""
     return [
         r["ingestion_id"]
         for r in Manifest(raw_root / "manifest.jsonl").records()
-        if r["status"] == "accepted"
+        if r["status"] == "accepted" and r["contract"] == SALES_RAW_CONTRACT
     ]
 
 

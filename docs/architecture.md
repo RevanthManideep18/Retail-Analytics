@@ -30,7 +30,7 @@ Everything runs locally and **sequentially** (one heavy stage at a time) to stay
 | 4 | Incremental loads: watermark + lookback, corrections, bounded backfill | **implemented** |
 | 5 | dbt foundations: sources, staging models, tests, contracts | **implemented** |
 | 6 | Dimensional model: date, product, sales-line fact; grain of every table; money and cancellation rules | **implemented** |
-| 7 | SCD Type 2 customers from a synthetic change feed; historical joins; overlap tests | planned |
+| 7 | SCD Type 2 customers from a synthetic change feed; historical joins; overlap tests | **implemented** |
 | 8 | Marts, reconciliation, SQL examples, compact report | planned |
 | 9 | Runner: run IDs, retries, stage status, CLI, safe publish, metrics, schema-change log | planned |
 | 10 | Incident injection and recovery runbook, incremental vs rebuild comparison, optional real data, lineage, test report | planned |
@@ -148,6 +148,22 @@ stg_sales_lines ─┬─► dim_date         one calendar day (whole months, in
 | `fct_sales_lines` | one line of the latest valid version of an invoice | `sales_line_key` (= `line_key`) |
 
 Money: exact DECIMAL(18,3) in the fact; cancellations negative on their own date; totals rounded to pence once, in reports (ADR 0010).
+
+## Implemented now (Milestone 7)
+
+```
+customer_changes_synthetic CSV ─► ingest (contract customer_changes_raw) ─► data/raw/ + manifest
+raw.manifest + raw.customer_changes ─► stg_customer_changes (accepted files only, validated, reject_reasons)
+   ─► dim_customer: dedupe → newest file wins per instant → drop no-op changes → versions
+        [valid_from, valid_to) in UTC; "not yet known" version 1900 → first record (identity kept,
+        attributes unknown); last to 9999; inferred + unknown members
+fct_sales_lines.customer_key = version where valid_from <= invoice_ts_utc < valid_to
+```
+
+| Table | Grain | Key |
+|---|---|---|
+| `stg_customer_changes` | one row of an accepted feed file | (file, row values) |
+| `dim_customer` | one version of a customer's country + segment | `customer_key` = md5(customer_id \| valid_from)[:16] |
 
 ## Future production extensions (not implemented)
 

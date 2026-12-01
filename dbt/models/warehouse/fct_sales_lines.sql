@@ -31,7 +31,11 @@ select
     l.source_row_id,
     d.date_key,
     p.product_key,
-    l.customer_id,  -- natural key for now; Milestone 7 adds dim_customer (SCD Type 2)
+    -- The customer version valid AT THE MOMENT OF THE SALE (point-in-time join).
+    -- 'unknown' only for sales without a customer ID; a known customer with
+    -- no matching version stays NULL, so the not_null test fails loudly.
+    case when l.customer_id is null then 'unknown' else c.customer_key end as customer_key,
+    l.customer_id,
     l.invoice_no,   -- degenerate dimension: an identifier with no table of its own
     l.invoice_type,
     l.line_category,
@@ -54,3 +58,7 @@ select
 from categorized as l
 left join {{ ref('dim_date') }} as d on d.calendar_date = l.invoice_date_local
 left join {{ ref('dim_product') }} as p on p.stock_code = l.stock_code
+left join {{ ref('dim_customer') }} as c
+  on c.customer_id = l.customer_id
+ and l.invoice_ts_utc >= c.valid_from
+ and l.invoice_ts_utc < c.valid_to

@@ -154,7 +154,7 @@ def _register_inputs(
     accepted = [
         (r["sha256"], r["ingestion_id"], r["ingested_at_utc"])
         for r in Manifest(raw_root / "manifest.jsonl").records()
-        if r["status"] == "accepted"
+        if r["status"] == "accepted" and r["contract"] == "online_retail_raw"
     ]
     con.execute(
         "CREATE TEMP TABLE file_order (source_file_sha256 VARCHAR, ingestion_id VARCHAR, "

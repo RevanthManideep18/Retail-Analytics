@@ -1,0 +1,18 @@
+CustomerID,EffectiveAtUTC,Country,Segment
+90001,2010-11-01T00:00:00Z,United Kingdom,retail
+90002,2010-11-01T00:00:00Z,United Kingdom,retail
+90003,2010-11-01T00:00:00Z,France,retail
+90004,2010-11-01T00:00:00Z,Germany,wholesale
+90005,2010-11-01T00:00:00Z,United Kingdom,retail
+90005,2010-11-01T00:00:00Z,United Kingdom,retail
+90006,2010-11-01T00:00:00Z,France,retail
+90007,2010-11-01T00:00:00Z,EIRE,retail
+90008,2010-11-01T00:00:00Z,United Kingdom,retail
+90009,2010-11-01T00:00:00Z,Netherlands,retail
+90010,2010-11-01T00:00:00Z,Spain,wholesale
+90011,2011-01-01T00:00:00Z,United Kingdom,retail
+90001,2010-12-20T12:00:00Z,France,retail
+90002,2010-12-03T00:00:00Z,United Kingdom,wholesale
+90003,2010-12-15T00:00:00Z,France,retail
+90006,2011-01-10T00:00:00Z,Belgium,retail
+90007,2010-12-15T00:00:00Z,EIRE,wholesale

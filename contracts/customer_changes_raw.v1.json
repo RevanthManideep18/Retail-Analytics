@@ -1,0 +1,16 @@
+{
+  "contract": "customer_changes_raw",
+  "layer": "raw",
+  "version": 1,
+  "format": "csv",
+  "encoding": "utf-8",
+  "delimiter": ",",
+  "has_header": true,
+  "notes": "Customer change feed (Milestone 7). Each row: from EffectiveAtUTC on, the customer's tracked attributes are Country and Segment. Raw checks column names and order only; dbt staging validates values.",
+  "columns": [
+    {"name": "CustomerID",     "meaning": "5-digit customer number, same as CustomerID in sales."},
+    {"name": "EffectiveAtUTC", "meaning": "Instant the values take effect, ISO 8601 in UTC with a trailing 'Z' (e.g. 2010-12-20T12:00:00Z)."},
+    {"name": "Country",        "meaning": "Country the customer is based in from that instant."},
+    {"name": "Segment",        "meaning": "'retail' or 'wholesale'."}
+  ]
+}

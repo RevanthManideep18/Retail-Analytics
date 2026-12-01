@@ -148,6 +148,42 @@ models:
       - name: reason_count
         data_type: bigint
 
+  - name: stg_customer_changes
+    description: >
+      One row per row of an accepted customer-change file (Milestone 7).
+      Invalid rows are kept with reject_reasons; dim_customer uses only valid ones.
+    config:
+      contract:
+        enforced: true
+    data_tests:
+      - expression_is_true:
+          name: stg_customer_changes_rows_are_valid
+          arguments:
+            expression: "len(reject_reasons) = 0"
+          config:
+            severity: warn  # rejects are expected in the fixture; they're reported, not fatal
+    columns:
+      - name: ingestion_id
+        data_type: varchar
+        data_tests: [not_null]
+      - name: source_file_sha256
+        data_type: varchar
+      - name: file_rank
+        data_type: bigint
+        description: order of arrival of the file (1 = first); a later file corrects an earlier one
+      - name: customer_id
+        data_type: varchar
+      - name: raw_effective_at
+        data_type: varchar
+      - name: effective_at_utc
+        data_type: timestamp with time zone
+      - name: country
+        data_type: varchar
+      - name: segment
+        data_type: varchar
+      - name: reject_reasons
+        data_type: varchar[]
+
 unit_tests:
   - name: stg_sales_lines_derives_month_and_flags
     description: >

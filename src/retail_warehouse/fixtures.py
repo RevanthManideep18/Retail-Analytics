@@ -239,3 +239,61 @@ def write_delivery(name: str, path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(render_delivery_csv(name))
     return path
+
+
+# Milestone 7: a SYNTHETIC customer change feed, a second source. Each row
+# says "from this instant on, this customer's tracked attributes are ...".
+# Times are UTC instants with an explicit 'Z', so history intervals never
+# hit daylight-saving gaps or overlaps. Every scenario is pinned to real
+# fixture sales (see the case text).
+CUSTOMER_CHANGES_VERSION = 1
+CUSTOMER_CHANGES_HEADER = ["CustomerID", "EffectiveAtUTC", "Country", "Segment"]
+_INITIAL = "2010-11-01T00:00:00Z"
+CUSTOMER_CHANGES: dict[str, list[tuple[str, list[str]]]] = {
+    "01": [
+        ("initial", ["90001", _INITIAL, "United Kingdom", "retail"]),
+        ("initial", ["90002", _INITIAL, "United Kingdom", "retail"]),
+        ("initial", ["90003", _INITIAL, "France", "retail"]),
+        ("initial", ["90004", _INITIAL, "Germany", "wholesale"]),
+        ("initial", ["90005", _INITIAL, "United Kingdom", "retail"]),
+        ("exact duplicate row: must not create a second version", ["90005", _INITIAL, "United Kingdom", "retail"]),
+        ("initial", ["90006", _INITIAL, "France", "retail"]),
+        ("initial", ["90007", _INITIAL, "EIRE", "retail"]),
+        ("initial", ["90008", _INITIAL, "United Kingdom", "retail"]),
+        ("initial", ["90009", _INITIAL, "Netherlands", "retail"]),
+        ("initial", ["90010", _INITIAL, "Spain", "wholesale"]),
+        ("first record AFTER early sales (Dec 9-31): the first version must cover them",
+         ["90011", "2011-01-01T00:00:00Z", "United Kingdom", "retail"]),
+        # 90012 is deliberately absent: it buys, but the feed never mentions it.
+        ("moves to France between sales on Dec 10 and Dec 22", ["90001", "2010-12-20T12:00:00Z", "France", "retail"]),
+        ("becomes wholesale between sales on Dec 1 and Dec 5", ["90002", "2010-12-03T00:00:00Z", "United Kingdom", "wholesale"]),
+        ("no-op change (same values): must not create a version", ["90003", "2010-12-15T00:00:00Z", "France", "retail"]),
+        ("moves to Belgium between sales on Jan 3 and Jan 15", ["90006", "2011-01-10T00:00:00Z", "Belgium", "retail"]),
+        ("becomes wholesale (corrected in file 02)", ["90007", "2010-12-15T00:00:00Z", "EIRE", "wholesale"]),
+    ],
+    "02": [
+        ("arrives late but is EARLIER than file 01's Jan 10 change", ["90006", "2010-12-24T00:00:00Z", "Netherlands", "retail"]),
+        ("correction of file 01's event at the same instant: still retail", ["90007", "2010-12-15T00:00:00Z", "EIRE", "retail"]),
+        ("re-sent identical event", ["90001", "2010-12-20T12:00:00Z", "France", "retail"]),
+        ("invalid customer id", ["ABC12", "2011-01-05T10:00:00Z", "France", "retail"]),
+        ("naive timestamp (no Z): rejected, the instant is ambiguous", ["90008", "2011-01-05 10:00:00", "United Kingdom", "wholesale"]),
+    ],
+}
+
+
+def customer_changes_filename(name: str) -> str:
+    return f"customer_changes_synthetic_{name}_v{CUSTOMER_CHANGES_VERSION}.csv"
+
+
+def render_customer_changes_csv(name: str) -> bytes:
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(CUSTOMER_CHANGES_HEADER)
+    writer.writerows(row for _, row in CUSTOMER_CHANGES[name])
+    return buffer.getvalue().encode("utf-8")
+
+
+def write_customer_changes(name: str, path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(render_customer_changes_csv(name))
+    return path

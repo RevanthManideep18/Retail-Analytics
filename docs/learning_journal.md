@@ -175,3 +175,36 @@ All results are from real runs. Environment: macOS 27.0.1, Apple M5, 16 GB RAM (
 - Build: 5 models, 53 data tests, 2 unit tests; 1.2 s of dbt work, 3.5 s total, peak ≈ 236 MiB.
 
 **Result:** 87 tests passed (3 new pytest tests; dbt runs 60 checks).
+
+## Milestone 7: SCD Type 2 customers (2026-12-01)
+
+**Decisions** (ADR 0011)
+
+- A second raw source: a synthetic customer change feed (country, segment from a UTC instant). Same `ingest` command, new contract; Python `stage` now handles sales files only.
+- dbt reads the feed through the manifest (only `accepted` files), never by globbing.
+- Feed times must be UTC with an explicit `Z`; naive times are rejected.
+- `dim_customer` is rebuilt from the full history each run: duplicates once, newest file wins per instant, no-op changes dropped, late events slotted in.
+- Half-open UTC intervals. First version from 1900 (covers early sales; *revised after review, see below*), last to 9999. Inferred members for customers missing from the feed; one unknown member for sales without a customer.
+- `customer_key = md5(customer_id | valid_from)`: the answer to Milestone 6's question 2.
+
+**What we saw**
+
+- 90001: UK, then France from Dec 20 12:00 UTC. Sales Dec 1–10 join the UK version, Dec 22 on the France version.
+- 90006: France → Netherlands → Belgium, although the Netherlands event arrived last.
+- 90007: file 02 corrected file 01's wholesale change away, leaving one version. 90003's no-op and 90005's duplicate added nothing. 90012 inferred. 2 feed rows rejected (`ABC12`, a naive timestamp).
+- As was vs as is: £46.80 moves from retail to wholesale (90002's Dec 1 sale).
+- The fact still has 182 lines; 30 on the unknown customer.
+- **Overlap experiment:** versions overlapping by 7 days duplicated 90001's Dec 22 and 25 sales. The overlap test and reconciliation failed; `unique customer_key` passed.
+- **Gotcha:** my ad-hoc query showed `1899-12-31 18:00` for 1900-01-01 UTC, because the session used the Mac's local zone (US Central). Data fine; display in the session's zone.
+- Build: 7 models, 67 data tests, 3 unit tests; 1.4 s dbt, 3.8 s total, peak ≈ 251 MiB.
+
+**Result:** 92 tests passed (5 new).
+
+**Review (learner's answers):**
+
+- *Early sales stretched back to 1900:* this assumes the first observed attributes were true before they were observed. Wrong if the customer changed before January, or if the January record itself was incomplete or wrong; then 90011's December purchases get misleading attributes. Alternative: start the first version when it's actually known to apply, and give earlier sales an "unknown / not yet known" customer record; reports keep the sales but show less detail. If there's reliable evidence of when the attributes took effect, use that date, never the first time they appeared in the data. Correct.
+  - Added in discussion: a middle ground is a per-customer "not yet known" version (customer ID kept, attributes unknown, from 1900 to the first record). Sending those sales to the single global unknown member would also lose *who* bought, so customer counts and per-customer reports would break.
+  - **Changed as a result:** every feed customer now starts with a not-yet-known version; the first real version starts at its recorded instant. A new `warn` test reports sales on not-yet-known versions: 90011's 4 December invoices (10 lines, £398.60). ADR 0011 revised. dbt: 74 PASS, 4 WARN.
+- *Rebuild vs incremental:* a full rebuild can change last quarter's report: totals if transaction data changed, or reclassification across customer attributes if history changed. Tell the report owner and finance users that a published period changed, with reason and before/after impact. Append-only incremental usually leaves the old report unchanged, so it can disagree with a fresh run, or double count if the new version doesn't supersede the old. Append-only is good for preserving what was received, but reports still need rules for resolving versions and for whether past periods are restated or left as published. Correct.
+  - Added in discussion: "restate vs leave as published" is often a finance policy: closed periods stay closed, and corrections post as adjustments in the current period. Supporting both views needs **bitemporal** history: when a fact was *true* (valid time) and when we *learned* it (recorded time). We keep the first; the manifest's `ingested_at_utc` has the raw material for the second.
+- The learner skipped the hands-on exercise.

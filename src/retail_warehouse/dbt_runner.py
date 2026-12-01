@@ -2,6 +2,7 @@
 
 dbt reads its inputs from environment variables set here:
 
+    RW_RAW_ROOT        data/raw      (sources: raw.manifest, raw.customer_changes)
     RW_CURRENT_ROOT    data/current  (source: current.sales_lines)
     RW_STAGING_ROOT    data/staging  (source: staging.rejected_lines)
     RW_WAREHOUSE_PATH  data/warehouse/retail.duckdb  (where models are built)
@@ -20,8 +21,11 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DBT_PROJECT_DIR = PROJECT_ROOT / "dbt"
 
 
-def dbt_environment(current_root: Path, staging_root: Path, warehouse_path: Path) -> dict[str, str]:
+def dbt_environment(
+    current_root: Path, staging_root: Path, warehouse_path: Path, raw_root: Path
+) -> dict[str, str]:
     return {
+        "RW_RAW_ROOT": str(raw_root.resolve()),
         "RW_CURRENT_ROOT": str(current_root.resolve()),
         "RW_STAGING_ROOT": str(staging_root.resolve()),
         "RW_WAREHOUSE_PATH": str(warehouse_path.resolve()),
@@ -35,6 +39,7 @@ def run_dbt(
     current_root: Path,
     staging_root: Path,
     warehouse_path: Path,
+    raw_root: Path,
     target_path: Path | None = None,
     project_dir: Path = DBT_PROJECT_DIR,
 ):
@@ -42,7 +47,7 @@ def run_dbt(
     from dbt.cli.main import dbtRunner  # imported lazily: dbt is slow to import
 
     warehouse_path.parent.mkdir(parents=True, exist_ok=True)
-    env = dbt_environment(current_root, staging_root, warehouse_path)
+    env = dbt_environment(current_root, staging_root, warehouse_path, raw_root)
     previous = {key: os.environ.get(key) for key in env}
     os.environ.update(env)
     try:

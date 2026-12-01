@@ -1,0 +1,6 @@
+CustomerID,EffectiveAtUTC,Country,Segment
+90006,2010-12-24T00:00:00Z,Netherlands,retail
+90007,2010-12-15T00:00:00Z,EIRE,retail
+90001,2010-12-20T12:00:00Z,France,retail
+ABC12,2011-01-05T10:00:00Z,France,retail
+90008,2011-01-05 10:00:00,United Kingdom,wholesale

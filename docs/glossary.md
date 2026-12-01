@@ -78,3 +78,13 @@ Terms are added when a milestone first uses them.
 | **Date spine** | A generated list of every date in a range, so days without events still exist. | M6 |
 | **Fan-out** | A join that matches more than one row and silently duplicates facts. | M6 |
 | **Gross vs net** | Gross: sales before cancellations. Net: after. December 2010: £72,856 gross product sales, £68,011 cancelled. | M6 |
+| **SCD Type 1** | Slowly changing dimension that overwrites old values. History is lost. | M7 |
+| **SCD Type 2** | Keeps one row per version of a dimension member, each valid over an interval. History is kept. | M7 |
+| **Change feed** | A source that sends events ("from time X, these are the values") instead of full snapshots. | M7 |
+| **Validity interval** | `[valid_from, valid_to)`: when a version applies. Half-open, so a boundary instant belongs to exactly one version. | M7 |
+| **Point-in-time join** | Joining a fact to the dimension version valid at the fact's timestamp. | M7 |
+| **As was / as is** | Reporting by attributes at the time of the event, or by today's attributes. | M7 |
+| **Inferred member** | A dimension row created because a fact refers to something the dimension source never sent. | M7 |
+| **Unknown member** | One fixed dimension row for facts with no key at all (sales without a customer). | M7 |
+| **Early-arriving fact** | A fact dated before its dimension member's first record. Here it joins a "not yet known" version: the customer is kept, the attributes are unknown. | M7 |
+| **Out-of-order event** | An event that arrives after events with later timestamps. Rebuilding from full history puts it in place. | M7 |
