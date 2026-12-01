@@ -203,6 +203,20 @@ def _append_log(staging_root: Path, outcome: StagingWrite, result: StagingResult
         os.fsync(handle.fileno())
 
 
+def staged_ingestions(staging_root: Path) -> set[str]:
+    """Ingestion IDs already staged, according to the staging log.
+
+    File-level incremental staging: a raw file is immutable (content-addressed),
+    so once staged it never needs staging again, unless the staging rules
+    change. Then `stage --all` re-stages everything.
+    """
+    log = staging_root / "staging_log.jsonl"
+    if not log.exists():
+        return set()
+    with log.open(encoding="utf-8") as handle:
+        return {json.loads(line)["ingestion_id"] for line in handle if line.strip()}
+
+
 def sales_lines_sql(staging_root: Path) -> str:
     """A DuckDB table expression over all staged sales lines (with invoice_month)."""
     pattern = staging_root / "sales_lines" / "invoice_month=*" / "*.parquet"

@@ -4,7 +4,7 @@ A production-inspired, local batch data platform for learning data engineering. 
 
 Built with Python, DuckDB, Parquet, dbt and pytest. The default path needs no cloud, credentials, Docker or network: it runs on a deterministic **synthetic** fixture. The real [UCI Online Retail](https://doi.org/10.24432/C5BW33) dataset (CC BY 4.0) will be an optional download in a later milestone. See [docs/sources.md](docs/sources.md) for attribution.
 
-**Status: Milestones 1–3 of 10 are implemented (raw landing; contracts and row identity; partitioned Parquet staging).** See [docs/architecture.md](docs/architecture.md) for the full plan.
+**Status: Milestones 1–4 of 10 are implemented (raw landing; contracts and row identity; partitioned Parquet staging; incremental current layer).** See [docs/architecture.md](docs/architecture.md) for the full plan.
 
 ## Setup
 
@@ -27,9 +27,13 @@ Pinned: DuckDB 1.5.5, dbt-core 1.12.7, dbt-duckdb 1.11.1, pytest 9.2.0. `require
 .venv/bin/python -m retail_warehouse ingest --source-name online_retail_synthetic data/fixtures/online_retail_synthetic_malformed_v1.csv
 .venv/bin/python -m retail_warehouse manifest               # list every ingestion attempt
 .venv/bin/python -m retail_warehouse verify-raw             # re-hash stored files against the manifest
-.venv/bin/python -m retail_warehouse stage                  # validate accepted files → partitioned Parquet in data/staging/
+.venv/bin/python -m retail_warehouse stage                  # stage accepted files not yet staged (--all: re-stage everything)
 .venv/bin/python -m retail_warehouse inspect-staging        # rows per month and source file, reject reasons
-.venv/bin/python -m pytest                                  # 60 offline tests
+.venv/bin/python -m retail_warehouse refresh-current        # publish the latest version of every invoice (incremental)
+.venv/bin/python -m retail_warehouse refresh-current --backfill-from 2010-12 --backfill-to 2011-01
+.venv/bin/python -m retail_warehouse refresh-current --full # rebuild every month
+.venv/bin/python -m retail_warehouse verify-current         # compare published rows with a full rebuild
+.venv/bin/python -m pytest                                  # 80 offline tests
 ```
 
 `ingest` exit codes: `0` accepted or repeated (safe no-op), `2` stored but rejected (schema or encoding), `1` nothing recorded (missing file, unknown source).
@@ -50,6 +54,21 @@ Re-staging a file replaces only its own parts and produces byte-identical Parque
 SELECT invoice_month, invoice_type, count(*), sum(line_amount)
 FROM read_parquet('data/staging/sales_lines/invoice_month=*/*.parquet', hive_partitioning = true)
 GROUP BY ALL ORDER BY ALL;
+```
+
+### Incremental loads (Milestone 4)
+
+`refresh-current` publishes `data/current/sales_lines/`: one version of every invoice, from the newest file that mentions it. Runs are incremental: a **watermark** (latest invoice date published) minus a 7-day **lookback** decides which months are rebuilt. Changes that land in older months are recorded as **pending backfill** (exit code `3`) until a bounded `--backfill-from/--backfill-to` run fixes them. A correction with a rejected line doesn't replace the last valid version; it's listed as an **unresolved correction** (also exit `3`) until a valid version arrives. `verify-current` checks the result row by row against a full rebuild. See [ADR 0008](docs/adr/0008-incremental-current-layer.md).
+
+Try it with the two delivery files:
+
+```bash
+.venv/bin/python -m retail_warehouse refresh-current     # first run: full
+.venv/bin/python -m retail_warehouse ingest --source-name online_retail_synthetic data/fixtures/online_retail_synthetic_delivery_01_v1.csv
+.venv/bin/python -m retail_warehouse stage && .venv/bin/python -m retail_warehouse refresh-current
+.venv/bin/python -m retail_warehouse ingest --source-name online_retail_synthetic data/fixtures/online_retail_synthetic_delivery_02_v1.csv
+.venv/bin/python -m retail_warehouse stage && .venv/bin/python -m retail_warehouse refresh-current   # exit 3: backfill pending
+.venv/bin/python -m retail_warehouse verify-current      # shows the 2 months that differ
 ```
 
 ## The synthetic fixture
@@ -78,11 +97,18 @@ GROUP BY ALL ORDER BY ALL;
 
 A second synthetic file, `data/fixtures/online_retail_synthetic_malformed_v1.csv` (15 rows), has a valid header but rows that each break a staging rule (bad quantity, `£` in a price, month 13, a C invoice with positive quantity, 9 fields…), so the reject path runs on a real file.
 
+Two **delivery** files simulate later arrivals for Milestone 4:
+
+| File | Rows | Scenarios |
+|---|---|---|
+| `online_retail_synthetic_delivery_01_v1.csv` | 4 | new sales on 1–2 Nov 2011; a late sale from 28 Oct (inside the lookback) |
+| `online_retail_synthetic_delivery_02_v1.csv` | 5 | invoice 900001 re-sent (one line changed, one removed); 900602 corrected inside the window; a new sale; a sale from 15 Jan 2011 (far outside the window) |
+
 ## Docs
 
 - [Architecture and plan](docs/architecture.md)
 - [Glossary](docs/glossary.md)
 - [Learning journal](docs/learning_journal.md)
-- Architecture decision records: [0001 environment](docs/adr/0001-python-environment-and-lockfile.md), [0002 dbt and DuckDB versions](docs/adr/0002-dbt-core-v1-with-duckdb-1-5.md), [0003 raw layer](docs/adr/0003-content-addressed-raw-layer.md), [0004 timestamps](docs/adr/0004-timestamps-uk-local-time.md), [0005 row identity](docs/adr/0005-row-identity.md), [0006 money](docs/adr/0006-money-as-decimal.md), [0007 Parquet staging](docs/adr/0007-partitioned-parquet-staging.md)
+- Architecture decision records: [0001 environment](docs/adr/0001-python-environment-and-lockfile.md), [0002 dbt and DuckDB versions](docs/adr/0002-dbt-core-v1-with-duckdb-1-5.md), [0003 raw layer](docs/adr/0003-content-addressed-raw-layer.md), [0004 timestamps](docs/adr/0004-timestamps-uk-local-time.md), [0005 row identity](docs/adr/0005-row-identity.md), [0006 money](docs/adr/0006-money-as-decimal.md), [0007 Parquet staging](docs/adr/0007-partitioned-parquet-staging.md), [0008 incremental current layer](docs/adr/0008-incremental-current-layer.md)
 - [Data sources and attribution](docs/sources.md)
 - Contracts: [`contracts/online_retail_raw.v1.json`](contracts/online_retail_raw.v1.json), [`contracts/sales_line_staging.v1.json`](contracts/sales_line_staging.v1.json), [`contracts/sources.json`](contracts/sources.json)

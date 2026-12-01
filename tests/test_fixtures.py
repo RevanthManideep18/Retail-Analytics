@@ -29,6 +29,19 @@ def test_committed_malformed_fixture_matches_the_generator():
     assert path.read_bytes() == fixtures.render_malformed_csv()
 
 
+def test_committed_deliveries_match_the_generator():
+    for name in fixtures.DELIVERIES:
+        path = ROOT / "data" / "fixtures" / fixtures.delivery_filename(name)
+        assert path.read_bytes() == fixtures.render_delivery_csv(name)
+
+
+def test_delivery_rows_are_recognisably_synthetic():
+    for rows in fixtures.DELIVERIES.values():
+        for _, row in rows:
+            assert int(row[0].lstrip("CA")) >= 900001
+            assert "SYNTHETIC" in row[2]
+
+
 def test_malformed_rows_are_recognisably_synthetic():
     for _, row in fixtures.MALFORMED_ROWS:
         assert row[2] == "" or "SYNTHETIC" in row[2]

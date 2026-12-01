@@ -45,3 +45,14 @@ Terms are added when a milestone first uses them.
 | **Atomic rename** | `os.replace` swaps a finished temp file into place in one step; readers never see a half-written file. | M3 |
 | **Typed hand-off** | Passing rows between tools in a format whose types are declared, not guessed (JSON Lines + explicit `read_json` columns). | M3 |
 | **Peak RSS** | The most physical memory a process used. Logged as a measurement, not a limit. | M3 |
+| **Full rebuild** | Recomputing a whole table from its inputs. Simple and always correct, but cost grows with history. | M4 |
+| **Incremental load** | Processing only what changed since the last run. Cheaper, but needs state and can miss changes. | M4 |
+| **Watermark** | The point up to which data has been processed (here: the latest invoice date published). Stored between runs. | M4 |
+| **Lookback window** | Re-processing a margin before the watermark (here 7 days, rounded to the month) to catch slightly late rows. | M4 |
+| **Late-arriving data** | Rows that arrive after newer rows were already processed. Inside the lookback they're caught; outside it they're missed by a plain watermark. | M4 |
+| **Supersede** | A newer version replacing an older one. Here the newest file that mentions an invoice replaces all its earlier lines. | M4 |
+| **Tombstone** | A record that says "this was deleted". The source has none, so a whole invoice can't be deleted. | M4 |
+| **Unresolved correction** | A newer version of an invoice that has a rejected line. The last valid version stays published and the invoice is reported until a valid version arrives. | M4 |
+| **Backfill** | Deliberately reprocessing a past range. Here it's *bounded*: an explicit month range of at most 24 months. | M4 |
+| **Pending backfill** | Months that new files changed but the incremental window didn't cover. Remembered and reported until a backfill fixes them. | M4 |
+| **At-least-once + idempotent** | Work may run twice after a crash, but running twice gives the same result, so the effect is exactly once. | M4 |

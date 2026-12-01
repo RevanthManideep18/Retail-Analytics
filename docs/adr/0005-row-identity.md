@@ -30,3 +30,7 @@ The source has no line number or line ID. `(InvoiceNo, StockCode)` isn't unique:
 - `line_key` assumes the source keeps the **order of lines within an invoice** when it re-sends a file. If lines are reordered, occurrence numbers can swap. That's harmless when the swapped lines are identical, but wrong otherwise. Milestone 4 will detect reordering by comparing content and document the remaining risk.
 - If a corrected file *removes* a line, a later occurrence's key shifts. Handling deletions is a Milestone 4 rule.
 - Truncating the hash to 64 bits makes accidental collisions vanishingly unlikely at this scale; the full hash is kept for certainty.
+
+## Update (Milestone 4)
+
+[ADR 0008](0008-incremental-current-layer.md) replaces corrections **per invoice**, not per line, so reordered or deleted lines no longer affect which rows are current. `line_key` is still used to describe what a correction changed (added, removed, changed lines).

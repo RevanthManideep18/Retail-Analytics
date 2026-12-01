@@ -193,3 +193,49 @@ def write_malformed_fixture(path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(render_malformed_csv())
     return path
+
+
+# Milestone 4: two LATER deliveries from the same source, ingested after the
+# main fixture. Each row is a hand-written incremental-load scenario. After
+# the main fixture the watermark is 2011-10-30 (scenario S14), so with a
+# 7-day lookback the refresh window starts in October 2011.
+#
+# A delivery that mentions an invoice re-sends the WHOLE invoice: its lines
+# replace every earlier line of that invoice (ADR 0008).
+DELIVERY_VERSION = 1
+DELIVERIES: dict[str, list[tuple[str, list[str]]]] = {
+    "01": [
+        ("on time: new two-line sale", ["900601", "90001", "SYNTHETIC RED HEART LANTERN", "6", "2011-11-01 10:00:00", "2.55", "90001", "United Kingdom"]),
+        ("on time: new two-line sale", ["900601", "90005", "SYNTHETIC CAKE STAND 3 TIER", "1", "2011-11-01 10:00:00", "10.95", "90001", "United Kingdom"]),
+        ("on time: new sale (corrected in delivery 02)", ["900602", "90003", "SYNTHETIC JUMBO BAG SPOTS", "5", "2011-11-02 11:30:00", "1.95", "90003", "France"]),
+        ("late, inside the lookback window", ["900603", "90006", "SYNTHETIC DOOR MAT GARDEN", "2", "2011-10-28 15:00:00", "7.95", "90004", "Germany"]),
+    ],
+    "02": [
+        ("correction outside the window: 900001 re-sent, candle 12 -> 24, cake stand line removed",
+         ["900001", "90001", "SYNTHETIC RED HEART LANTERN", "6", "2010-12-01 08:26:00", "2.55", "90001", "United Kingdom"]),
+        ("correction outside the window (second line)",
+         ["900001", "90007", "SYNTHETIC GLASS STAR CANDLE", "24", "2010-12-01 08:26:00", "0.85", "90001", "United Kingdom"]),
+        ("correction inside the window: 900602 quantity 5 -> 15",
+         ["900602", "90003", "SYNTHETIC JUMBO BAG SPOTS", "15", "2011-11-02 11:30:00", "1.95", "90003", "France"]),
+        ("on time: new sale", ["900604", "90002", "SYNTHETIC WHITE TEA CUP", "12", "2011-11-05 09:00:00", "1.25", "90005", "United Kingdom"]),
+        ("late, outside the lookback window", ["900605", "90004B", "SYNTHETIC PAPER CHAIN KIT RED", "3", "2011-01-15 14:00:00", "2.95", "90006", "France"]),
+    ],
+}
+
+
+def delivery_filename(name: str) -> str:
+    return f"online_retail_synthetic_delivery_{name}_v{DELIVERY_VERSION}.csv"
+
+
+def render_delivery_csv(name: str) -> bytes:
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(HEADER)
+    writer.writerows(row for _, row in DELIVERIES[name])
+    return buffer.getvalue().encode("utf-8")
+
+
+def write_delivery(name: str, path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(render_delivery_csv(name))
+    return path

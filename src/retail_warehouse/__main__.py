@@ -4,8 +4,10 @@
     python -m retail_warehouse ingest --source-name online_retail_synthetic data/fixtures/online_retail_synthetic_v1.csv
     python -m retail_warehouse manifest
     python -m retail_warehouse verify-raw
-    python -m retail_warehouse stage [--ingestion-id ID]
+    python -m retail_warehouse stage [--all | --ingestion-id ID]
     python -m retail_warehouse inspect-staging
+    python -m retail_warehouse refresh-current [--full | --backfill-from YYYY-MM --backfill-to YYYY-MM]
+    python -m retail_warehouse verify-current
 """
 
 from __future__ import annotations
@@ -19,6 +21,13 @@ from pathlib import Path
 import duckdb
 
 from retail_warehouse import fixtures
+from retail_warehouse.current import (
+    DEFAULT_LOOKBACK_DAYS,
+    RefreshError,
+    parse_backfill_range,
+    refresh_current,
+    verify_current,
+)
 from retail_warehouse.ingest import IngestionError, Manifest, ingest_file, verify_raw
 from retail_warehouse.stage import (
     StagingContract,
@@ -26,12 +35,18 @@ from retail_warehouse.stage import (
     accepted_ingestions,
     stage_ingestion,
 )
-from retail_warehouse.staging_store import rejected_lines_sql, sales_lines_sql, write_staging
+from retail_warehouse.staging_store import (
+    rejected_lines_sql,
+    sales_lines_sql,
+    staged_ingestions,
+    write_staging,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CONTRACTS_DIR = PROJECT_ROOT / "contracts"
 RAW_ROOT = PROJECT_ROOT / "data" / "raw"
 STAGING_ROOT = PROJECT_ROOT / "data" / "staging"
+CURRENT_ROOT = PROJECT_ROOT / "data" / "current"
 FIXTURE_DIR = PROJECT_ROOT / "data" / "fixtures"
 FIXTURE_PATH = FIXTURE_DIR / f"online_retail_synthetic_v{fixtures.FIXTURE_VERSION}.csv"
 MALFORMED_PATH = FIXTURE_DIR / f"online_retail_synthetic_malformed_v{fixtures.MALFORMED_VERSION}.csv"
@@ -47,6 +62,9 @@ def cmd_generate_fixture(args: argparse.Namespace) -> int:
     malformed = fixtures.write_malformed_fixture(args.malformed_out)
     print(f"SYNTHETIC malformed fixture v{fixtures.MALFORMED_VERSION} written to {malformed}")
     print(f"rows: {len(fixtures.MALFORMED_ROWS)} (1 valid control row, the rest break staging rules)")
+    for name, rows in fixtures.DELIVERIES.items():
+        path = fixtures.write_delivery(name, args.out.parent / fixtures.delivery_filename(name))
+        print(f"SYNTHETIC delivery {name} written to {path} ({len(rows)} rows)")
     return 0
 
 
@@ -56,6 +74,16 @@ def cmd_stage(args: argparse.Namespace) -> int:
     if not ids:
         logger.error("No accepted ingestions to stage; run `ingest` first")
         return 1
+    if not args.ingestion_id and not args.all:
+        # File-level incremental: raw files never change, so staged ones are done.
+        done = staged_ingestions(args.staging_root)
+        skipped = [i for i in ids if i in done]
+        ids = [i for i in ids if i not in done]
+        if skipped:
+            print(f"skipped {len(skipped)} already-staged file(s) (use --all to re-stage)")
+        if not ids:
+            print("nothing new to stage")
+            return 0
     for ingestion_id in ids:
         started = time.perf_counter()
         try:
@@ -81,6 +109,74 @@ def cmd_stage(args: argparse.Namespace) -> int:
         for path in written.files_removed:
             print(f"  removed {path}")
     return 0
+
+
+def cmd_refresh_current(args: argparse.Namespace) -> int:
+    try:
+        if args.full and (args.backfill_from or args.backfill_to):
+            raise RefreshError("use either --full or a backfill range, not both")
+        if bool(args.backfill_from) != bool(args.backfill_to):
+            raise RefreshError("a backfill needs both --backfill-from and --backfill-to")
+        backfill = parse_backfill_range(args.backfill_from, args.backfill_to) if args.backfill_from else None
+        mode = "full" if args.full else "backfill" if backfill else "incremental"
+        result = refresh_current(
+            args.staging_root, args.current_root, args.raw_root,
+            mode=mode, lookback_days=args.lookback_days, backfill=backfill,
+        )
+    except RefreshError as error:
+        logger.error("Refresh failed: %s", error)
+        return 1
+    logger.info("Refresh %s in %.3fs (peak RSS %.1f MiB)", result.mode, result.elapsed_seconds, result.peak_rss_mb)
+    print(f"mode:            {result.mode}")
+    print(f"new files:       {', '.join(result.new_ingestions) or 'none'}")
+    print(f"watermark:       {result.watermark_before} -> {result.watermark_after}")
+    if result.window_start:
+        print(f"window starts:   {result.window_start} (rebuilt from the start of that month)")
+    print("months rebuilt:  " + (", ".join(f"{m}={n}" for m, n in result.months_rebuilt.items()) or "none"))
+    if result.months_removed:
+        print("months removed:  " + ", ".join(result.months_removed))
+    if result.corrections:
+        print("corrections:")
+        for c in result.corrections:
+            old_q, new_q, old_a, new_a = (
+                "-" if v is None else v
+                for v in (c["old_quantity"], c["new_quantity"], c["old_amount"], c["new_amount"])
+            )
+            print(f"  {c['invoice_month']}  {c['line_key']:22} {c['change']:8} "
+                  f"qty {old_q} -> {new_q}, amount {old_a} -> {new_a}")
+    if result.unresolved_corrections:
+        print("UNRESOLVED CORRECTIONS (newest version has rejected lines; last valid version still published):")
+        for u in result.unresolved_corrections:
+            print(f"  {u['invoice_month']}  {u['invoice_no']}: published {u['published_lines']} line(s), "
+                  f"amount {u['published_amount']} from {u['published_ingestion_id']}")
+            print(f"           rejected in {u['rejected_ingestion_id']} (arrived {u['rejected_arrived_at_utc'][:19]}), "
+                  f"records {u['rejected_record_numbers']}: {', '.join(u['reasons'])}")
+    needs_action = bool(result.unresolved_corrections)
+    if result.pending_backfill:
+        needs_action = True
+        print("PENDING BACKFILL (changes older than the window, not yet published):")
+        for month, counts in result.pending_backfill.items():
+            print(f"  {month}: {counts['new_rows']} new row(s), {counts['superseded_rows']} superseded row(s)")
+        months = sorted(result.pending_backfill)
+        print(f"  fix with: refresh-current --backfill-from {months[0]} --backfill-to {months[-1]}")
+    return 3 if needs_action else 0  # 3: it worked, but someone needs to act
+
+
+def cmd_verify_current(args: argparse.Namespace) -> int:
+    try:
+        diffs = verify_current(args.staging_root, args.current_root, args.raw_root)
+    except RefreshError as error:
+        logger.error("Verify failed: %s", error)
+        return 1
+    if not diffs:
+        print("current layer OK: identical to a full rebuild from staging")
+        return 0
+    print("current layer differs from a full rebuild:")
+    print(f"{'month':8} {'rows exp':>8} {'rows pub':>8} {'amount exp':>12} {'amount pub':>12} {'missing':>7} {'extra':>5}")
+    for d in diffs:
+        print(f"{d['invoice_month']:8} {d['expected_rows']:>8} {d['published_rows']:>8} "
+              f"{d['expected_amount']:>12} {d['published_amount']:>12} {d['missing_rows']:>7} {d['extra_rows']:>5}")
+    return 1
 
 
 def cmd_inspect_staging(args: argparse.Namespace) -> int:
@@ -155,6 +251,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m retail_warehouse")
     parser.add_argument("--raw-root", type=Path, default=RAW_ROOT)
     parser.add_argument("--staging-root", type=Path, default=STAGING_ROOT)
+    parser.add_argument("--current-root", type=Path, default=CURRENT_ROOT)
     commands = parser.add_subparsers(dest="command", required=True)
 
     generate = commands.add_parser("generate-fixture", help="write the deterministic synthetic CSV")
@@ -163,8 +260,20 @@ def build_parser() -> argparse.ArgumentParser:
     generate.set_defaults(handler=cmd_generate_fixture)
 
     stage = commands.add_parser("stage", help="validate accepted raw files into partitioned Parquet")
-    stage.add_argument("--ingestion-id", action="append", help="repeatable; default: all accepted")
+    stage.add_argument("--ingestion-id", action="append", help="repeatable; default: accepted files not yet staged")
+    stage.add_argument("--all", action="store_true", help="re-stage every accepted file (after a rule change)")
     stage.set_defaults(handler=cmd_stage)
+
+    refresh = commands.add_parser("refresh-current", help="publish the latest version of every invoice")
+    refresh.add_argument("--full", action="store_true", help="rebuild every month")
+    refresh.add_argument("--backfill-from", metavar="YYYY-MM", help="first month of a bounded backfill")
+    refresh.add_argument("--backfill-to", metavar="YYYY-MM", help="last month of a bounded backfill")
+    refresh.add_argument("--lookback-days", type=int, default=DEFAULT_LOOKBACK_DAYS)
+    refresh.set_defaults(handler=cmd_refresh_current)
+
+    commands.add_parser(
+        "verify-current", help="compare the current layer with a full rebuild"
+    ).set_defaults(handler=cmd_verify_current)
 
     commands.add_parser(
         "inspect-staging", help="row counts per partition and source, reject reasons"

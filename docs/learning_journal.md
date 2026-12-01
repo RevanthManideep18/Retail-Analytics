@@ -87,4 +87,40 @@ All results are from real runs. Environment: macOS 27.0.1, Apple M5, 16 GB RAM (
 
 **Result:** 60 tests passed (10 new). The test run was interrupted once (exit code 137) and passed in 0.82 s when re-run.
 
-**Next:** Milestone 4, incremental loads: watermark + lookback, late arrivals, corrections that supersede earlier versions by `line_key`, bounded backfills, and the limits of watermarks.
+**Review:** the learner hasn't answered the two Milestone 3 questions yet (small files; summing a folder that holds two versions of December).
+
+## Milestone 4: incremental loads (2026-12-01)
+
+**Decisions** (ADR 0008)
+
+- New `current` layer: the latest version of every invoice, one Parquet file per month.
+- Corrections replace **whole invoices**, not single lines. Matching lines by `line_key` can't express a deleted line. The newest file (manifest order) owns the invoice, even if its line was rejected: a visible gap beats silently serving the old version.
+- Incremental refresh: watermark (latest invoice date published) minus a 7-day lookback, rounded down to the month.
+- Changes before the window become **pending backfill**: remembered in `_state.json`, printed every run, exit code 3. Fixed by a bounded `--backfill-from/--backfill-to` (≤ 24 months).
+- `verify-current` compares published rows with a full rebuild, every column.
+- `stage` now skips files already staged (`--all` re-stages).
+- State is saved *after* the month files, so a crash means redoing work, never losing it.
+
+**What we saw**
+
+- First refresh: full, 4 months, 177 rows, watermark 2011-10-30.
+- Delivery 01: rebuilt only 2011-10 and 2011-11 (window from 2011-10-23). The late 28 Oct sale was caught by the lookback. Other months' files were byte-for-byte untouched.
+- Delivery 02: three corrections described line by line (900001: candle 12 → 24, cake stand removed; 900602: 5 → 15). 900602 was inside the window and published at once; 900001 (Dec 2010) and the 15 Jan 2011 sale were outside it, so they became pending backfill for 2010-12 and 2011-01.
+- **The surprise:** before the backfill, Dec + Jan had 175 rows both published and expected, so a row count check passes. But the amounts were off by £11.70 (Dec) and £8.85 (Jan). Only the row-by-row comparison caught it.
+- After the backfill, `verify-current`: identical to a full rebuild.
+- Each refresh: 0.03–0.05 s, peak ≈ 87 MiB.
+- **Test mistake:** I expected incremental + backfill to be byte-identical to a full rebuild in a separate folder. It isn't, because `ingestion_id` contains the ingestion time. Every other column matched; byte-identity holds within one pipeline.
+- Cleanup: the glossary had the M1–M2 rows duplicated; removed.
+
+**Result:** 80 tests passed (20 new, after the review change).
+
+**Review (learner's answers):**
+
+- *Lookback size:* a small window makes each run cheaper and faster but leaves older late rows and corrections missing or stale until a backfill. A large one catches more but makes every routine run slower and costlier, and still has a cutoff. `--full` removes the time cutoff only for data the rebuild can still read; it can't recover a deleted source record. Pick the routine window from *observed* arrival and correction delays, use bounded backfills for older periods, and compare against a rebuild now and then to catch drift. Correct and complete.
+- *Rejected corrections:* argued **against** our rule. An invalid replacement (`"four"`) doesn't prove the original valid line should disappear. Default should be: keep the last accepted version, mark the invoice as having an *unresolved correction*, quarantine the rejected line. Which outcome is worse depends on use: for totals and reconciliation, a silently missing invoice understates activity; for decisions that depend on the corrected value, stale is worse. What matters most is that the unresolved state is visible. If the business defines any correction as a replacement or void, hiding is right, but that rule must be explicit. Alert the data steward or finance ops with invoice, file and line, reason, prior value and arrival time; show consumers an unresolved-corrections indicator; escalate past a service window.
+  - Mentor note: this exposed a real gap. ADR 0008 stated the rule, but when it hid an invoice nothing marked it as unresolved: no state entry, no exit code, no alert.
+  - **Changed as a result:** the newest *valid* version is published; a newer version with a rejected line becomes an *unresolved correction* (state entry with invoice, files, arrival time, record numbers, reasons; exit code 3), cleared automatically when a valid version arrives. ADR 0008 revised.
+  - **Bug found while building it:** when the valid fix arrived, the correction was described as "added" instead of "changed 4 → 6", because "previous version" meant the newest *processed* file, which was the invalid one. It has to be the newest *published* (valid) one. Caught by a test.
+- The learner skipped the hands-on exercise.
+
+**Next:** Milestone 5, dbt foundations: sources, staging models, tests and contracts on top of the current layer.

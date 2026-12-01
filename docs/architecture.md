@@ -9,7 +9,8 @@ flowchart TD
     ING["1 · Raw landing<br/>hash · contract match · manifest"] --> RAW[("data/raw/<br/>immutable files + manifest.jsonl")]
     RAW --> STG["2 · Staging (Python)<br/>typed Decimal parsing · stable row IDs<br/>accept / reject with reasons"]
     STG --> PQ[("data/staging/<br/>partitioned Parquet")]
-    PQ --> DBT["3 · Warehouse (dbt on DuckDB)<br/>dim_date · dim_product · dim_customer (SCD2)<br/>fct_sales_lines"]
+    PQ --> CUR["Current layer<br/>latest version per invoice<br/>watermark · lookback · backfill"]
+    CUR --> DBT["3 · Warehouse (dbt on DuckDB)<br/>dim_date · dim_product · dim_customer (SCD2)<br/>fct_sales_lines"]
     CHG["Synthetic customer-change feed"] -.-> DBT
     DBT --> MART["4 · Marts<br/>sales · cancellations · product · customer"]
     MART --> PUB["5 · Publish<br/>candidate DB → checks → atomic swap"]
@@ -26,7 +27,7 @@ Everything runs locally and **sequentially** (one heavy stage at a time) to stay
 | 1 | Raw landing: deterministic fixture, content-addressed storage, manifest, repeated-ingestion detection, schema versions | **implemented** |
 | 2 | Contracts and row identity: Decimal parsing, stable source-row IDs, accept/reject reasons, timestamp rules | **implemented** |
 | 3 | Partitioned Parquet staging, idempotent partition rewrites | **implemented** |
-| 4 | Incremental loads: watermark + lookback, corrections, bounded backfill | planned |
+| 4 | Incremental loads: watermark + lookback, corrections, bounded backfill | **implemented** |
 | 5 | dbt foundations: sources, staging models, tests, contracts | planned |
 | 6 | Dimensional model: date, product, sales-line fact; grain of every table; money and cancellation rules | planned |
 | 7 | SCD Type 2 customers from a synthetic change feed; historical joins; overlap tests | planned |
@@ -88,6 +89,30 @@ StagingResult ─► typed JSON Lines (decimals as text) ─► DuckDB read_json
 | Missing customer | accepted, `customer_id` NULL, flagged | contract |
 | Unexpected prices | zero → flag; ≥ 1000 → flag; negative → reject unless `A` invoice; > 3 dp or symbols → reject | ADR 0006 |
 | Timestamps | UK local assumption; DST gap and overlap resolved with `fold=0` and flagged | ADR 0004 |
+
+## Implemented now (Milestone 4)
+
+```
+stage            → skips files already in staging_log.jsonl (--all re-stages everything)
+refresh-current  → owner of each invoice = newest file whose lines for it were ALL accepted
+                   newer version with a rejected line → keep last valid, list as unresolved correction (exit 3)
+   ├─ first run / --full : rebuild every month
+   ├─ incremental        : only if new staged files; rebuild months ≥ month(watermark − 7 days)
+   │                        changes in older months → pending_backfill (exit 3), not silently dropped
+   └─ --backfill-from/to : rebuild a bounded month range, clear its pending entries
+   → data/current/sales_lines/invoice_month=YYYY-MM/data.parquet, then _state.json, then refresh_log.jsonl
+verify-current   → compare published rows with a full rebuild (EXCEPT ALL, every column)
+```
+
+| Table | Grain | Partitioned by |
+|---|---|---|
+| `current.sales_lines` | one accepted line of the **latest version** of an invoice | `invoice_month` |
+
+| Change in a new file | Inside the window | Outside the window |
+|---|---|---|
+| new or late rows | published | pending backfill |
+| corrected invoice | published, described line by line | pending backfill |
+| correction with a rejected line | last valid version kept, unresolved correction | same |
 
 ## Future production extensions (not implemented)
 
