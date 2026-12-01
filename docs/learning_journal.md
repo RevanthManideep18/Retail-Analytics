@@ -152,6 +152,14 @@ All results are from real runs. Environment: macOS 27.0.1, Apple M5, 16 GB RAM (
 
 **Result:** 84 tests passed (4 new pytest tests; dbt itself runs 31 checks).
 
+**Review (learner's answers, given after Milestone 7):**
+
+- *Views vs tables:* a view reflects the Parquet files on every query and suits cheap queries; a table stores the result, so it's faster and consistent until rebuilt, and suits expensive or frequently queried models. Risk: a table goes stale. Backfill December's Parquet without re-running `dbt build` and reports still show the old data. The workflow must rebuild affected models after backfills and show when the warehouse was last built. Correct.
+  - Added in discussion: views have the opposite risk: they change under a reader mid-analysis, so two queries minutes apart can disagree. Milestone 9's runner will chain `refresh-current` and `dbt build` so the two can't drift, and record a build time (freshness).
+- *Catching a sudden jump:* test the missing-customer rate against a baseline instead of failing on any missing ID; 17% passes, 60% fails. Derive the limit from recent history or the usual range, with a minimum row count so a small batch doesn't give a misleading percentage. The threshold comes from historical data and business tolerance, including normal variation and seasonality, not from catching one example. The failure should report rate, count, comparison period and affected source or dates. Correct.
+  - Added in discussion: measuring the rate per delivery file (ingestion) as well as per month pins a jump on one bad delivery. This is what "data observability" tools automate.
+- The learner skipped the hands-on exercise.
+
 ## Milestone 6: dimensional model (2026-12-01)
 
 **Decisions** (ADR 0010)
@@ -175,6 +183,14 @@ All results are from real runs. Environment: macOS 27.0.1, Apple M5, 16 GB RAM (
 - Build: 5 models, 53 data tests, 2 unit tests; 1.2 s of dbt work, 3.5 s total, peak ≈ 236 MiB.
 
 **Result:** 87 tests passed (3 new pytest tests; dbt runs 60 checks).
+
+**Review (learner's answers, given after Milestone 7):**
+
+- *Cancellation dating:* by event date, December shows the £500 sale and January the −£500 cancellation; December stays as reported. Finance may want it attributed back to December for the net result of the sale period (period close, revenue adjustments). That needs a reliable link to the original sale, ideally invoice and line ID, with amounts and dates; matching by customer, product or amount can pick the wrong sale. Correct.
+  - Added in discussion: both views can coexist as separate measures (by event date, by sale period) once a link exists. Which one a report uses is a definition the marts must state (Milestone 8).
+- *Customer keys when a version's start moves:* `md5(customer_id | valid_from)` changes when 90002's start moves from Dec 3 to Dec 4. Facts on that version get the new key when the fact is rebuilt; a sale on Dec 3 would move to the prior version; later sales keep the same attributes but a new key. Fine when dimension and fact rebuild together (keys stay consistent, version-level groupings may change); a problem for anything downstream that keeps old keys and isn't refreshed. Correct and precise.
+  - Added in discussion: in the fixture 90002 has no Dec 3 sale (Dec 1 and Dec 5), so only the Dec 5 sale's key changes. "Downstream that keeps old keys" includes exports, BI caches and ML feature tables, which is why keys are best treated as internal to one build and joined on natural keys plus time outside it.
+- The learner skipped the hands-on exercise.
 
 ## Milestone 7: SCD Type 2 customers (2026-12-01)
 
