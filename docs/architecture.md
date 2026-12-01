@@ -29,7 +29,7 @@ Everything runs locally and **sequentially** (one heavy stage at a time) to stay
 | 3 | Partitioned Parquet staging, idempotent partition rewrites | **implemented** |
 | 4 | Incremental loads: watermark + lookback, corrections, bounded backfill | **implemented** |
 | 5 | dbt foundations: sources, staging models, tests, contracts | **implemented** |
-| 6 | Dimensional model: date, product, sales-line fact; grain of every table; money and cancellation rules | planned |
+| 6 | Dimensional model: date, product, sales-line fact; grain of every table; money and cancellation rules | **implemented** |
 | 7 | SCD Type 2 customers from a synthetic change feed; historical joins; overlap tests | planned |
 | 8 | Marts, reconciliation, SQL examples, compact report | planned |
 | 9 | Runner: run IDs, retries, stage status, CLI, safe publish, metrics, schema-change log | planned |
@@ -131,6 +131,23 @@ python -m retail_warehouse dbt build      (dbt_runner.py: absolute paths via env
 | What dbt tests catch | What they can't |
 |---|---|
 | rule breaks inside the data (amount ≠ qty × price, two versions of an invoice, unknown codes, type drift) | data that is missing or stale (a pending backfill passes every test): needs reconciliation, Milestone 8 |
+
+## Implemented now (Milestone 6)
+
+```
+stg_sales_lines ─┬─► dim_date         one calendar day (whole months, incl. days without sales)
+                 ├─► dim_product      one stock code (description rule, md5 key)
+                 └─► fct_sales_lines  one current invoice line ──► date_key, product_key
+                                       line_category + 5 measures that add up to line_amount
+```
+
+| Table | Grain | Key |
+|---|---|---|
+| `dim_date` | one calendar date | `date_key` (yyyymmdd) |
+| `dim_product` | one stock code | `product_key` = md5(stock_code)[:16] |
+| `fct_sales_lines` | one line of the latest valid version of an invoice | `sales_line_key` (= `line_key`) |
+
+Money: exact DECIMAL(18,3) in the fact; cancellations negative on their own date; totals rounded to pence once, in reports (ADR 0010).
 
 ## Future production extensions (not implemented)
 

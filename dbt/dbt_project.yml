@@ -18,3 +18,6 @@ models:
     staging:
       +materialized: view
       +schema: staging
+    warehouse:
+      +materialized: table  # queried often; rebuilt in full on every `dbt build`
+      +schema: warehouse

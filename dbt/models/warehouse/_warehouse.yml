@@ -1,0 +1,186 @@
+version: 2
+
+models:
+  - name: dim_date
+    description: "Grain: one row per calendar date, whole months, including days without sales."
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: date_key
+        data_type: integer
+        description: yyyymmdd, e.g. 20101201
+        data_tests: [unique, not_null]
+      - name: calendar_date
+        data_type: date
+        data_tests: [unique, not_null]
+      - name: year
+        data_type: integer
+      - name: quarter
+        data_type: integer
+      - name: month
+        data_type: integer
+      - name: month_name
+        data_type: varchar
+      - name: year_month
+        data_type: varchar
+      - name: day_of_month
+        data_type: integer
+      - name: iso_day_of_week
+        data_type: integer
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [1, 2, 3, 4, 5, 6, 7]
+                quote: false
+      - name: day_name
+        data_type: varchar
+      - name: is_weekend
+        data_type: boolean
+      - name: iso_week
+        data_type: integer
+      - name: iso_year
+        data_type: integer
+
+  - name: dim_product
+    description: "Grain: one row per stock code. Description chosen by a documented rule (ADR 0010)."
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: product_key
+        data_type: varchar
+        description: first 16 hex characters of md5(stock_code); stable across rebuilds
+        data_tests: [unique, not_null]
+      - name: stock_code
+        data_type: varchar
+        data_tests: [unique, not_null]
+      - name: description
+        data_type: varchar
+      - name: product_category
+        data_type: varchar
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [product, non_product, unrecognized]
+      - name: description_variants
+        data_type: bigint
+        description: how many different non-empty descriptions the code has been seen with
+      - name: first_seen_date
+        data_type: date
+      - name: last_seen_date
+        data_type: date
+      - name: line_count
+        data_type: bigint
+
+  - name: fct_sales_lines
+    description: >
+      Grain: one row per line of the latest valid version of an invoice (same
+      as stg_sales_lines). Measures split line_amount by line_category.
+    config:
+      contract:
+        enforced: true
+    data_tests:
+      - expression_is_true:
+          name: fct_sales_lines_measures_add_up_to_line_amount
+          arguments:
+            expression: >-
+              product_sales_amount + service_charge_amount + cancellation_amount
+              + adjustment_amount + stock_adjustment_amount = line_amount
+      - expression_is_true:
+          name: fct_sales_lines_amount_signs_follow_category
+          arguments:
+            expression: >-
+              product_sales_amount >= 0 and service_charge_amount >= 0
+              and cancellation_amount <= 0 and cancelled_quantity >= 0 and sold_quantity >= 0
+    columns:
+      - name: sales_line_key
+        data_type: varchar
+        description: the line_key; unique because only one version of each invoice is current
+        data_tests: [unique, not_null]
+      - name: source_row_id
+        data_type: varchar
+        data_tests: [unique, not_null]
+      - name: date_key
+        data_type: integer
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+      - name: product_key
+        data_type: varchar
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_product')
+                field: product_key
+      - name: customer_id
+        data_type: varchar
+      - name: invoice_no
+        data_type: varchar
+        data_tests: [not_null]
+      - name: invoice_type
+        data_type: varchar
+      - name: line_category
+        data_type: varchar
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [product_sale, service_charge, cancellation, adjustment, stock_adjustment]
+      - name: invoice_ts_local
+        data_type: timestamp
+      - name: invoice_ts_utc
+        data_type: timestamp with time zone
+      - name: country
+        data_type: varchar
+      - name: currency
+        data_type: varchar
+      - name: quantity
+        data_type: integer
+      - name: unit_price
+        data_type: decimal(18,3)
+      - name: line_amount
+        data_type: decimal(18,3)
+      - name: sold_quantity
+        data_type: integer
+      - name: cancelled_quantity
+        data_type: integer
+      - name: product_sales_amount
+        data_type: decimal(18,3)
+      - name: service_charge_amount
+        data_type: decimal(18,3)
+      - name: cancellation_amount
+        data_type: decimal(18,3)
+      - name: adjustment_amount
+        data_type: decimal(18,3)
+      - name: stock_adjustment_amount
+        data_type: decimal(18,3)
+      - name: has_customer
+        data_type: boolean
+      - name: flags
+        data_type: varchar[]
+
+unit_tests:
+  - name: dim_product_picks_the_description_used_on_real_sales
+    description: >
+      A warehouse note ("damaged") on a stock adjustment and a blank
+      description must not win over the description used on real sales; a
+      tie goes to the most recently used description.
+    model: dim_product
+    given:
+      - input: ref('stg_sales_lines')
+        rows:
+          - {stock_code: "90007", product_category: product, description: GLASS STAR CANDLE, invoice_type: sale, quantity: 6, unit_price: 0.85, invoice_ts_local: "2010-12-01 09:00:00", invoice_date_local: "2010-12-01"}
+          - {stock_code: "90007", product_category: product, description: damaged, invoice_type: sale, quantity: -24, unit_price: 0, invoice_ts_local: "2010-12-02 09:00:00", invoice_date_local: "2010-12-02"}
+          - {stock_code: "90007", product_category: product, description: damaged, invoice_type: sale, quantity: -12, unit_price: 0, invoice_ts_local: "2010-12-03 09:00:00", invoice_date_local: "2010-12-03"}
+          - {stock_code: "90001", product_category: product, description: null, invoice_type: sale, quantity: 2, unit_price: 2.55, invoice_ts_local: "2010-12-04 09:00:00", invoice_date_local: "2010-12-04"}
+          - {stock_code: "90001", product_category: product, description: HEART LANTERN, invoice_type: sale, quantity: 1, unit_price: 2.55, invoice_ts_local: "2010-12-05 09:00:00", invoice_date_local: "2010-12-05"}
+          - {stock_code: "90001", product_category: product, description: RED HEART LANTERN, invoice_type: sale, quantity: 1, unit_price: 2.55, invoice_ts_local: "2010-12-06 09:00:00", invoice_date_local: "2010-12-06"}
+    expect:
+      rows:
+        - {stock_code: "90007", description: GLASS STAR CANDLE, description_variants: 2, first_seen_date: "2010-12-01", last_seen_date: "2010-12-03", line_count: 3}
+        - {stock_code: "90001", description: RED HEART LANTERN, description_variants: 2, first_seen_date: "2010-12-04", last_seen_date: "2010-12-06", line_count: 3}

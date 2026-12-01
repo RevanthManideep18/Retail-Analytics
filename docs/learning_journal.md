@@ -151,3 +151,27 @@ All results are from real runs. Environment: macOS 27.0.1, Apple M5, 16 GB RAM (
 - Gotcha: dbt-duckdb keeps its connection open in-process, so opening the same file `read_only` in that process fails.
 
 **Result:** 84 tests passed (4 new pytest tests; dbt itself runs 31 checks).
+
+## Milestone 6: dimensional model (2026-12-01)
+
+**Decisions** (ADR 0010)
+
+- Star schema in `main_warehouse`, all tables: `dim_date` (one day, whole months, including days without sales), `dim_product` (one stock code), `fct_sales_lines` (same grain as staging).
+- Product key = `md5(stock_code)`, not `row_number()`, so keys survive new products arriving.
+- Description rule: most frequent description on real sales, ties to the most recent, blanks ignored.
+- Five line categories; each line's amount lands in exactly one of five measures, which add up to `line_amount`.
+- Cancellations stay negative on their own date (no link to the original sale). Amounts exact in the fact; totals rounded to pence once, in reports.
+- Tables, not views: rebuilt in full on every `dbt build`, so a backfill is picked up next build. This half-answers Milestone 5's question 1.
+
+**What we saw**
+
+- 365 days in `dim_date`, 313 of them without sales.
+- 90007's description is "GLASS STAR CANDLE", not "damaged"; 90001's blank line is ignored.
+- Categories: 176 product-sale lines £75,531.865; 2 service charges £5,053.990; 2 cancellations −£68,010.950; 1 bad-debt adjustment −£1,500; 1 stock adjustment £0.
+- December: £72,856 gross product sales, £68,011 cancelled. Gross alone overstates December about eightfold.
+- Rounding: 1,000 lines of 3 × £1.255 → £3,765.00 rounded once, £3,770.00 rounded per line.
+- **Fan-out experiment:** making `dim_product` one row per (code, description) gave 90007 two rows. `dbt build` stopped before building the fact (its `unique` test failed first). With `dbt run` then `dbt test`, the fact *was* built with duplicated lines; reconciliation and `unique sales_line_key` failed, but the `relationships` test **passed**, since every key still resolved.
+- Gotcha: `days` is a reserved word in DuckDB; `count(*) days` is a syntax error.
+- Build: 5 models, 53 data tests, 2 unit tests; 1.2 s of dbt work, 3.5 s total, peak ≈ 236 MiB.
+
+**Result:** 87 tests passed (3 new pytest tests; dbt runs 60 checks).

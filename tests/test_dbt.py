@@ -2,6 +2,7 @@
 and dbt's contract agrees with the JSON staging contract."""
 
 import json
+from decimal import Decimal
 import shutil
 from pathlib import Path
 
@@ -127,3 +128,83 @@ def test_dbt_contract_matches_the_json_staging_contract():
     for name, json_type in json_types.items():
         assert name in dbt_types, f"{name} is in the JSON contract but not in dbt"
         assert dbt_types[name] == aliases.get(json_type, json_type), name
+
+
+def warehouse(built: Path):
+    # Plain connect (see test_build_passes_on_pipeline_output...): same settings as dbt's connection.
+    return duckdb.connect(str(built / "warehouse" / f"{built.name}.duckdb"))
+
+
+def test_fact_splits_money_by_line_category(built):
+    assert dbt(built, ["build"]).success
+    con = warehouse(built)
+    try:
+        by_category = {
+            category: (lines, amount)
+            for category, lines, amount in con.execute(
+                "SELECT line_category, count(*), sum(line_amount) FROM main_warehouse.fct_sales_lines GROUP BY 1"
+            ).fetchall()
+        }
+        measures = con.execute(
+            "SELECT sum(product_sales_amount), sum(service_charge_amount), sum(cancellation_amount), "
+            "sum(adjustment_amount), sum(stock_adjustment_amount), sum(line_amount) FROM main_warehouse.fct_sales_lines"
+        ).fetchone()
+    finally:
+        con.close()
+    assert by_category == {
+        "product_sale": (176, Decimal("75531.865")),
+        "service_charge": (2, Decimal("5053.990")),      # postage + manual
+        "cancellation": (2, Decimal("-68010.950")),
+        "adjustment": (1, Decimal("-1500.000")),         # bad debt
+        "stock_adjustment": (1, Decimal("0.000")),       # 'damaged', zero price
+    }
+    assert sum(measures[:5]) == measures[5]
+
+
+def test_dim_date_is_a_full_calendar_and_dim_product_picks_sales_descriptions(built):
+    assert dbt(built, ["build"]).success
+    con = warehouse(built)
+    try:
+        days, first, last = con.execute(
+            "SELECT count(*), min(calendar_date), max(calendar_date) FROM main_warehouse.dim_date"
+        ).fetchone()
+        products = dict(con.execute("SELECT stock_code, description FROM main_warehouse.dim_product").fetchall())
+    finally:
+        con.close()
+    assert (days, str(first), str(last)) == (365, "2010-12-01", "2011-11-30")  # whole months
+    assert products["90007"] == "SYNTHETIC GLASS STAR CANDLE"  # not the 'damaged' note
+    assert products["90001"] == "SYNTHETIC RED HEART LANTERN"  # the blank one is ignored
+    assert "90004A" in products and "90004a" not in products
+
+
+def test_reconciliation_catches_a_join_fan_out(built, tmp_path):
+    # Break dim_product: one row per (stock code, description) instead of per
+    # stock code. 90007 now has two rows, so its fact lines get duplicated.
+    project = tmp_path / "dbt_project"
+    shutil.copytree(DBT_PROJECT_DIR, project, ignore=shutil.ignore_patterns("target", "logs"))
+    model = project / "models" / "warehouse" / "dim_product.sql"
+    text = model.read_text()
+    good = ("        arg_max(description, (sale_uses, all_uses, last_used)) as description,\n"
+            "        count(*) as description_variants\n    from description_counts\n    group by stock_code\n")
+    bad = ("        description,\n"
+           "        count(*) as description_variants\n    from description_counts\n    group by stock_code, description\n")
+    assert good in text
+    model.write_text(text.replace(good, bad))
+
+    # Skip unit tests: the dim_product unit test would fail first and skip everything downstream.
+    build = dbt(built, ["build", "--exclude", "test_type:unit"], project_dir=project)
+    assert not build.success
+    status = statuses(build)
+    assert status["unique_dim_product_stock_code"] == "fail"
+    assert status["fct_sales_lines"] == "skipped"  # `build` stops bad data spreading downstream
+
+    # `run` then `test` has no such guard: the fact is built from the broken
+    # dimension first, and only the tests afterwards notice.
+    assert dbt(built, ["run"], project_dir=project).success
+    test = dbt(built, ["test", "--exclude", "test_type:unit"], project_dir=project)
+    assert not test.success
+    status = statuses(test)
+    assert status["assert_fct_sales_lines_reconciles_with_staging"] == "fail"
+    assert status["unique_fct_sales_lines_sales_line_key"] == "fail"
+    # Every key still resolves, so a relationships test alone wouldn't notice.
+    assert status["relationships_fct_sales_lines_product_key__product_key__ref_dim_product_"] == "pass"

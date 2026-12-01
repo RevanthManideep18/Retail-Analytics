@@ -68,3 +68,13 @@ Terms are added when a milestone first uses them.
 | **Unit test (dbt)** | Checks a model's logic against hand-written input rows, without real data. | M5 |
 | **Test severity** | `error` fails the build; `warn` reports but continues. For conditions that are expected but worth watching. | M5 |
 | **Reconciliation** | Comparing data with an independent reference (counts, sums, a rebuild). Catches missing or stale data that rule tests can't. | M5 (preview) |
+| **Star schema** | A fact table in the middle, joined to dimension tables around it. | M6 |
+| **Fact table** | One row per event (here: an invoice line), holding keys and numeric measures. | M6 |
+| **Dimension table** | Descriptive context for facts (dates, products, customers), one row per thing. | M6 |
+| **Measure** | A number you add up in reports (quantity, product sales amount). | M6 |
+| **Surrogate key** | A key the warehouse makes for a dimension row, instead of the source's ID. Here a hash, so it's stable across rebuilds. | M6 |
+| **Natural key** | The source's own identifier (stock code, customer ID). | M6 |
+| **Degenerate dimension** | An identifier kept on the fact with no table of its own (`invoice_no`). | M6 |
+| **Date spine** | A generated list of every date in a range, so days without events still exist. | M6 |
+| **Fan-out** | A join that matches more than one row and silently duplicates facts. | M6 |
+| **Gross vs net** | Gross: sales before cancellations. Net: after. December 2010: £72,856 gross product sales, £68,011 cancelled. | M6 |
