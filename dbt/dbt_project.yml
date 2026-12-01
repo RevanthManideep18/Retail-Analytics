@@ -21,3 +21,6 @@ models:
     warehouse:
       +materialized: table  # queried often; rebuilt in full on every `dbt build`
       +schema: warehouse
+    marts:
+      +materialized: table
+      +schema: marts

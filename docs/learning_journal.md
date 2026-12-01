@@ -224,3 +224,36 @@ All results are from real runs. Environment: macOS 27.0.1, Apple M5, 16 GB RAM (
 - *Rebuild vs incremental:* a full rebuild can change last quarter's report: totals if transaction data changed, or reclassification across customer attributes if history changed. Tell the report owner and finance users that a published period changed, with reason and before/after impact. Append-only incremental usually leaves the old report unchanged, so it can disagree with a fresh run, or double count if the new version doesn't supersede the old. Append-only is good for preserving what was received, but reports still need rules for resolving versions and for whether past periods are restated or left as published. Correct.
   - Added in discussion: "restate vs leave as published" is often a finance policy: closed periods stay closed, and corrections post as adjustments in the current period. Supporting both views needs **bitemporal** history: when a fact was *true* (valid time) and when we *learned* it (recorded time). We keep the first; the manifest's `ingested_at_utc` has the raw material for the second.
 - The learner skipped the hands-on exercise.
+
+## Milestone 8: marts, reconciliation, SQL examples, report (2026-12-01)
+
+**Decisions** (ADR 0012)
+
+- Net sales = product sales + service charges + cancellations, written once as a dbt macro; bad-debt adjustments excluded. Totals rounded to pence once, half away from zero.
+- Four marts: daily and monthly sales (every day and month, zeros included), product × month, customer summary. Customers counted by ID, not key. Empty rates are NULL, not 0%.
+- `reconcile`: raw − rejected = staged − superseded − withheld = current = fact → marts, from the stored data itself. Catches unstaged files and stale builds.
+- Seven SQL examples in `sql/`, each tested. `report` writes `reports/retail_report.md`; a failed reconciliation puts a warning on top and exits 1.
+
+**What we saw**
+
+- 200 raw records → 14 rejected → 186 staged → 4 superseded → 182 current = fact. Net sales £12,574.91 = £11,074.91 of all lines + £1,500 excluded bad debt.
+- December: 93% cancellation rate. Top line by net sales is one £4,999.99 manual entry, so the report lists service lines separately. 90007 sold 80,319 units but nets £272.
+- 12 customers, 17 customer keys: counting keys would overcount by 5.
+- Segment `unknown` differs by £398.60 between as was and as is: 90011's December sales.
+- Weekdays average £40.80 net per calendar day, weekends £18.53 (days without sales count as zero).
+- **Rounding bug, found by reading the report:** headline £12,574.91, reconciliation £12,574.90. Exact 12,574.905; DuckDB rounds half away from zero, Python's `f"{x:.2f}"` half to even. Fixed in `report.gbp()`, pinned by tests.
+- **Stale warehouse test:** new sales reached `current` without `dbt build`; `reconcile` failed "warehouse is stale", the report got its warning; after `dbt build` all passed. That's the learner's Milestone 5 answer, implemented.
+- Smaller gotchas: a `USING` join after an `ON` join is ambiguous in DuckDB; `sum()` of integers is `HUGEINT`; my quick script split SQL files on `;` inside comments; one variable name reused for a list and a total.
+- Build: 11 models, 80 data tests, 3 unit tests; 1.6 s dbt, 3.6 s total, peak ≈ 272 MiB. Report 0.2 s.
+
+**Result:** 111 tests passed (19 new). Shared test pipeline moved to `tests/pipeline_helpers.py`.
+
+**Review (learner's answers):**
+
+- *Bad-debt write-off in net sales:* assuming the goods were delivered and payment was expected at sale, the sales manager is closer on revenue: under IFRS 15 revenue reflects goods transferred and the consideration expected; a later credit loss is accounted for separately (IFRS 9), and written off when there's no reasonable expectation of recovery. Finance is right that the money won't be collected, but that doesn't usually undo the sale, unless collection was already unlikely when the contract was made (IFRS 15's collectability test). Give both teams their number from one reconciled set of transactions with a clear bridge: revenue includes the sale, bad-debt expense shows the £1,500 separately, and any write-off-adjusted sales KPI is a *named* measure with the adjustment shown. Agree what "net sales" means in the metric definition. Correct, and well argued.
+  - Mentor note: my question was framed confusingly. "We exclude the write-off" means the −£1,500 is *not* subtracted, so our net sales already keeps the sale, which is the learner's recommended treatment. `excluded_adjustments_gbp` and the report's "Bad-debt adjustments (excluded from net sales)" line are the separate bad-debt figure in the bridge. What's missing is the learner's third item: a named, write-off-adjusted measure.
+  - **Changed as a result:** added `net_sales_after_bad_debt` (macro, monthly mart column, bridge test) and a bridge in the report's headline: net sales £12,574.91 + bad-debt write-offs −£1,500.00 = net sales after bad debt £11,074.91. December: £9,898.91 → £8,398.91. ADR 0012 updated.
+  - Added in discussion: in the synthetic fixture the `A900007` write-off isn't linked to any sale, so it can't be attributed to the sale it relates to (the same missing-link problem as cancellations).
+- *What reconciliation can't prove:* no; if the source sends 90% of December and the received files are internally consistent, every downstream check passes. They prove the received data was processed correctly, not that the source sent the full population. Ask the source for: a source-generated control report (invoice count and totals by period, entity, currency); a manifest with batch ID, period covered, file count, row count and checksum; the invoice IDs in the extract, or sequence ranges with gap and duplicate indicators; and the extract's scope and cutoff (filters, timestamp, late invoices, cancellations, credit notes, full vs incremental). Correct and thorough.
+  - Added in discussion: without source cooperation, weaker signals exist: gaps in the invoice number sequence, a sudden drop against the usual daily volume (the Milestone 5 baseline idea), or comparison with an independent system such as payments received.
+- The learner skipped the hands-on exercise.

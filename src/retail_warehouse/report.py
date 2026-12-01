@@ -1,0 +1,221 @@
+"""A compact Markdown report built from the marts, with its own evidence.
+
+Every number comes from the marts (definitions applied once, in dbt). The
+report also carries the reconciliation and the data-quality facts a reader
+needs to trust it. If reconciliation fails, the report is still written, but
+starts with a warning and the command exits 1, so a scheduler won't publish it.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
+
+import duckdb
+
+from retail_warehouse.current import RefreshState
+from retail_warehouse.reconcile import Reconciliation, reconcile
+
+
+PENNY = Decimal("0.01")
+
+
+def gbp(value: Decimal | int | None) -> str:
+    """Format pounds, rounding half AWAY FROM ZERO like DuckDB's round().
+
+    Python's own formatting (f"{x:.2f}") rounds a Decimal half to EVEN:
+    12574.905 would print as 12,574.90 here but round to 12,574.91 in the
+    marts, giving one report two answers. ROUND_HALF_UP on the absolute
+    value is "half away from zero".
+    """
+    if value is None:
+        return "–"
+    amount = Decimal(value)
+    rounded = abs(amount).quantize(PENNY, rounding=ROUND_HALF_UP)
+    sign = "−" if amount < 0 and rounded != 0 else ""
+    return f"{sign}£{rounded:,.2f}"
+
+
+def pct(value: Decimal | None) -> str:
+    return "–" if value is None else f"{Decimal(value) * 100:.1f}%"
+
+
+def table(headers: list[str], rows: list[list[str]], right: set[int] | None = None) -> str:
+    right = right or set()
+    lines = ["| " + " | ".join(headers) + " |",
+             "|" + "|".join("---:" if i in right else "---" for i in range(len(headers))) + "|"]
+    lines += ["| " + " | ".join(str(c) for c in row) + " |" for row in rows]
+    return "\n".join(lines)
+
+
+def build_report(
+    raw_root: Path, staging_root: Path, current_root: Path, warehouse_path: Path
+) -> tuple[str, Reconciliation]:
+    rec = reconcile(raw_root, staging_root, current_root, warehouse_path)
+    state = RefreshState.load(current_root)
+    if not warehouse_path.exists():
+        return "# Retail sales report\n\n**Not available:** the warehouse hasn't been built (`dbt build`).\n", rec
+
+    con = duckdb.connect(str(warehouse_path))  # same settings as dbt's connection (ADR 0009)
+    try:
+        con.execute("SET TimeZone = 'UTC'")
+        one = lambda sql: con.execute(sql).fetchone()  # noqa: E731
+        many = lambda sql: con.execute(sql).fetchall()  # noqa: E731
+
+        first_day, last_day = one(
+            "SELECT min(invoice_ts_local)::date, max(invoice_ts_local)::date FROM main_warehouse.fct_sales_lines"
+        )
+        totals = one("""
+            SELECT sum(product_sales_gbp), sum(service_charges_gbp), sum(cancellations_gbp), sum(net_sales_gbp),
+                   sum(excluded_adjustments_gbp), sum(net_sales_after_bad_debt_gbp), sum(sale_invoices),
+                   round(sum(net_sales_exact), 2),
+                   -sum(cancellations_gbp) / nullif(sum(product_sales_gbp), 0)
+            FROM main_marts.mart_sales_monthly""")
+        customers = one("SELECT count(*), count(*) FILTER (WHERE has_moved_country), "
+                        "count(*) FILTER (WHERE is_inferred) FROM main_marts.mart_customer_summary")
+        months = many("""
+            SELECT year_month, sale_invoices, customers, product_sales_gbp, service_charges_gbp,
+                   cancellations_gbp, net_sales_gbp, cancellation_rate
+            FROM main_marts.mart_sales_monthly WHERE sale_invoices > 0 OR cancellation_invoices > 0
+            ORDER BY year_month""")
+        quiet = [m for (m,) in many(
+            "SELECT year_month FROM main_marts.mart_sales_monthly "
+            "WHERE sale_invoices = 0 AND cancellation_invoices = 0 ORDER BY 1")]
+        products = many("""
+            SELECT stock_code, description, sum(sold_quantity), sum(cancelled_quantity), sum(net_sales_gbp)
+            FROM main_marts.mart_product_monthly WHERE product_category = 'product'
+            GROUP BY ALL ORDER BY 5 DESC, 1 LIMIT 5""")
+        service_lines = many("""
+            SELECT stock_code, description, sum(gross_sales_gbp) FROM main_marts.mart_product_monthly
+            WHERE product_category <> 'product' AND gross_sales_gbp <> 0 GROUP BY ALL ORDER BY 3 DESC""")
+        top_customers = many("""
+            SELECT customer_id, coalesce(current_country, 'unknown'), current_segment, sale_invoices, net_sales_gbp
+            FROM main_marts.mart_customer_summary ORDER BY net_sales_gbp DESC, customer_id LIMIT 3""")
+        rejects = many("""
+            SELECT reason, count(*) FROM (SELECT unnest(reasons) AS reason FROM main_staging.stg_rejected_lines)
+            GROUP BY 1 ORDER BY 2 DESC, 1""")
+        rejected_lines = one("SELECT count(*) FROM main_staging.stg_rejected_lines")[0]
+        no_customer = one("""
+            SELECT count(*), sum(product_sales_amount + service_charge_amount + cancellation_amount)
+            FROM main_warehouse.fct_sales_lines WHERE customer_id IS NULL""")
+        before_known = one("""
+            SELECT count(*), count(DISTINCT f.customer_id),
+                   sum(f.product_sales_amount + f.service_charge_amount + f.cancellation_amount)
+            FROM main_warehouse.fct_sales_lines f JOIN main_warehouse.dim_customer c USING (customer_key)
+            WHERE c.is_not_yet_known""")
+        feed_rejects = one("SELECT count(*) FROM main_staging.stg_customer_changes WHERE len(reject_reasons) > 0")[0]
+        all_lines = one("SELECT count(*) FROM main_warehouse.fct_sales_lines")[0]
+    finally:
+        con.close()
+
+    product_sales, service, cancellations, net, excluded, after_bad_debt, invoices, net_exact, rate = totals
+    out: list[str] = ["# Retail sales report", ""]
+    if not rec.ok:
+        out += ["> **WARNING: reconciliation failed. Do not use these numbers.** "
+                "See the reconciliation section.", ""]
+    out += [
+        "> **Synthetic data.** Every row is invented for testing (invoice numbers 900001+). "
+        "Not real business results.",
+        "",
+        f"Sales from **{first_day}** to **{last_day}** (UK business dates). "
+        f"Generated {datetime.now(UTC):%Y-%m-%d %H:%M} UTC."
+        + (f" Incremental watermark: {state.watermark_date}." if state else ""),
+        "",
+        "## Headline",
+        "",
+        table(["Measure", "Value"], [
+            ["Product sales (gross)", gbp(product_sales)],
+            ["+ Service charges (postage, manual lines)", gbp(service)],
+            ["+ Cancellations", gbp(cancellations)],
+            ["**= Net sales** (revenue measure)", f"**{gbp(net)}**"],
+            ["+ Bad-debt write-offs (credit losses, shown separately)", gbp(excluded)],
+            ["**= Net sales after bad debt** (management measure)", f"**{gbp(after_bad_debt)}**"],
+            ["Cancellation rate (of product sales value)", pct(rate)],
+            ["Sale invoices", f"{invoices:,}"],
+            ["Customers (moved country / inferred)", f"{customers[0]} ({customers[1]} / {customers[2]})"],
+        ], right={1}),
+        "",
+    ]
+    if net != net_exact:
+        out += [f"Monthly figures are rounded separately; their sum ({gbp(net)}) differs from the "
+                f"rounded exact total ({gbp(net_exact)}) by a rounding difference.", ""]
+    out += [
+        "## By month",
+        "",
+        table(["Month", "Invoices", "Customers", "Product sales", "Service", "Cancellations", "Net sales", "Cancelled"],
+              [[m, i, c, gbp(p), gbp(s), gbp(x), gbp(n), pct(r)] for m, i, c, p, s, x, n, r in months],
+              right={1, 2, 3, 4, 5, 6, 7}),
+        "",
+    ]
+    if quiet:
+        out += [f"No sales in {len(quiet)} month(s): {', '.join(quiet)}.", ""]
+    out += [
+        "## Top products by net sales",
+        "",
+        table(["Code", "Description", "Units sold", "Units cancelled", "Net sales"],
+              [[c, d, f"{s:,}", f"{x:,}", gbp(n)] for c, d, s, x, n in products], right={2, 3, 4}),
+        "",
+        "Service lines are listed separately so a single manual entry can't top the product ranking: "
+        + ", ".join(f"{c} ({d}) {gbp(v)}" for c, d, v in service_lines) + ".",
+        "",
+        "## Customers",
+        "",
+        table(["Customer", "Country now", "Segment now", "Invoices", "Net sales"],
+              [[c, k, s, i, gbp(n)] for c, k, s, i, n in top_customers], right={3, 4}),
+        "",
+        "Country and segment are the customer's **current** values. For values at the time of each sale, "
+        "see `sql/04_net_sales_by_segment_as_was_vs_as_is.sql`.",
+        "",
+        "## Data quality",
+        "",
+        table(["Check", "Result"], [
+            ["Sales lines rejected in staging", f"{rejected_lines} ("
+             + ", ".join(f"{r} {n}" for r, n in rejects) + ")" if rejects else "0"],
+            ["Sales lines without a customer", f"{no_customer[0]} of {all_lines} ({gbp(no_customer[1])} net)"],
+            ["Sales made before the customer was known", f"{before_known[0]} lines, {before_known[1]} customer(s) "
+             f"({gbp(before_known[2])} net); attributes unknown" if before_known[0] else "0"],
+            ["Customers buying but missing from the customer feed", str(customers[2])],
+            ["Customer-feed rows rejected", str(feed_rejects)],
+            ["Unresolved corrections", ", ".join(u["invoice_no"] for u in state.unresolved_corrections)
+             if state and state.unresolved_corrections else "none"],
+            ["Pending backfill", ", ".join(state.pending_backfill) if state and state.pending_backfill else "none"],
+        ]),
+        "",
+        "## Reconciliation",
+        "",
+        table(["Step", "Rows", "Amount", "Note"],
+              [[s.name.strip().replace("−", "minus").replace("=", "equals"),
+                "" if s.rows is None else f"{s.rows:,}",
+                "" if s.amount is None else gbp(s.amount), s.note] for s in rec.steps],
+              right={1, 2}),
+        "",
+        *[f"- {'✅' if c.ok else '❌'} {c.name}: {c.detail}" for c in rec.checks],
+        *[f"- ℹ️ {n}" for n in rec.notices],
+        "",
+        "## Definitions",
+        "",
+        "- **Net sales** = product sales + service charges + cancellations. It keeps a sale even if its debt "
+        "is later written off: the write-off is a separate credit loss.",
+        "- **Net sales after bad debt** = net sales + bad-debt write-offs (negative). A management measure, "
+        "derived from the same records, with the adjustment shown in the bridge above. Stock adjustments are "
+        "in neither (inventory, zero value here).",
+        "- **Cancellations** count on the date they happened, as negative amounts. The source doesn't link a "
+        "cancellation to its original sale.",
+        "- **Money** is kept exact (3 decimals) until the final total, which is rounded to pence once.",
+        "- **Customers** are counted by customer ID: a customer who moved country is still one customer.",
+        "- Each invoice appears in its **latest valid version** (corrections replace whole invoices).",
+        "",
+    ]
+    return "\n".join(out), rec
+
+
+def write_report(
+    out_path: Path, raw_root: Path, staging_root: Path, current_root: Path, warehouse_path: Path
+) -> Reconciliation:
+    text, rec = build_report(raw_root, staging_root, current_root, warehouse_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_path.with_suffix(".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(out_path)  # readers never see a half-written report
+    return rec

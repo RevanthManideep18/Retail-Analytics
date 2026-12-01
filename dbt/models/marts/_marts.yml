@@ -1,0 +1,100 @@
+version: 2
+
+# Marts: one table per recurring question, with business definitions applied
+# once (macros/money.sql). These are the tables reports and people query, so
+# their columns are contracts. ADR 0012.
+
+models:
+  - name: mart_sales_daily
+    description: "Grain: one row per calendar date, including days without sales (zeros)."
+    config:
+      contract: {enforced: true}
+    columns:
+      - {name: date_key, data_type: integer, data_tests: [unique, not_null]}
+      - {name: calendar_date, data_type: date}
+      - {name: year_month, data_type: varchar}
+      - {name: day_name, data_type: varchar}
+      - {name: is_weekend, data_type: boolean}
+      - {name: sale_invoices, data_type: bigint}
+      - {name: cancellation_invoices, data_type: bigint}
+      - {name: product_sales_gbp, data_type: "decimal(18,2)"}
+      - {name: cancellations_gbp, data_type: "decimal(18,2)"}
+      - {name: net_sales_gbp, data_type: "decimal(18,2)", description: "product sales + service charges + cancellations, rounded once"}
+      - {name: net_sales_exact, data_type: "decimal(18,3)", description: unrounded, for reconciliation}
+
+  - name: mart_sales_monthly
+    description: "Grain: one row per month of dim_date, including months without sales."
+    config:
+      contract: {enforced: true}
+    data_tests:
+      - expression_is_true:
+          name: mart_sales_monthly_net_is_gross_plus_cancellations
+          arguments:
+            # holds on exact totals; rounded columns may differ by a penny
+            expression: "abs(product_sales_gbp + service_charges_gbp + cancellations_gbp - net_sales_gbp) <= 0.01"
+      - expression_is_true:
+          name: mart_sales_monthly_bad_debt_bridge_adds_up
+          arguments:
+            expression: "abs(net_sales_gbp + excluded_adjustments_gbp - net_sales_after_bad_debt_gbp) <= 0.01"
+      - expression_is_true:
+          name: mart_sales_monthly_cancellation_rate_is_a_share
+          arguments:
+            expression: "cancellation_rate is null or cancellation_rate between 0 and 1"
+    columns:
+      - {name: year_month, data_type: varchar, data_tests: [unique, not_null]}
+      - {name: days_in_month, data_type: bigint}
+      - {name: days_with_sales, data_type: bigint}
+      - {name: sale_invoices, data_type: bigint}
+      - {name: cancellation_invoices, data_type: bigint}
+      - {name: customers, data_type: bigint, description: distinct customer_id (not customer_key)}
+      - {name: lines_without_customer, data_type: bigint}
+      - {name: product_sales_gbp, data_type: "decimal(18,2)"}
+      - {name: service_charges_gbp, data_type: "decimal(18,2)"}
+      - {name: cancellations_gbp, data_type: "decimal(18,2)"}
+      - {name: net_sales_gbp, data_type: "decimal(18,2)"}
+      - {name: excluded_adjustments_gbp, data_type: "decimal(18,2)", description: bad-debt adjustments, NOT in net sales}
+      - {name: net_sales_after_bad_debt_gbp, data_type: "decimal(18,2)", description: "management measure: net sales + bad-debt adjustments (negative)"}
+      - {name: cancellation_rate, data_type: "decimal(9,4)", description: "-cancellations / product sales"}
+      - {name: net_sales_exact, data_type: "decimal(18,3)"}
+      - {name: all_lines_exact, data_type: "decimal(18,3)", description: every line's amount, including excluded ones}
+
+  - name: mart_product_monthly
+    description: "Grain: one row per product per month with any line."
+    config:
+      contract: {enforced: true}
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [year_month, product_key]
+    columns:
+      - {name: year_month, data_type: varchar, data_tests: [not_null]}
+      - {name: product_key, data_type: varchar, data_tests: [not_null]}
+      - {name: stock_code, data_type: varchar}
+      - {name: description, data_type: varchar}
+      - {name: product_category, data_type: varchar}
+      - {name: sold_quantity, data_type: bigint}
+      - {name: cancelled_quantity, data_type: bigint}
+      - {name: gross_sales_gbp, data_type: "decimal(18,2)"}
+      - {name: cancellations_gbp, data_type: "decimal(18,2)"}
+      - {name: net_sales_gbp, data_type: "decimal(18,2)"}
+      - {name: cancelled_per_sold, data_type: "decimal(9,4)"}
+      - {name: net_sales_exact, data_type: "decimal(18,3)"}
+
+  - name: mart_customer_summary
+    description: "Grain: one row per known customer_id. Attributes are the current version (as is)."
+    config:
+      contract: {enforced: true}
+    columns:
+      - {name: customer_id, data_type: varchar, data_tests: [unique, not_null]}
+      - {name: current_country, data_type: varchar}
+      - {name: current_segment, data_type: varchar}
+      - {name: is_inferred, data_type: boolean}
+      - {name: recorded_versions, data_type: bigint}
+      - {name: has_moved_country, data_type: boolean}
+      - {name: first_purchase_at, data_type: timestamp with time zone}
+      - {name: last_purchase_at, data_type: timestamp with time zone}
+      - {name: sale_invoices, data_type: bigint}
+      - {name: cancellation_invoices, data_type: bigint}
+      - {name: net_sales_gbp, data_type: "decimal(18,2)"}
+      - {name: cancellations_gbp, data_type: "decimal(18,2)"}
+      - {name: net_sales_exact, data_type: "decimal(18,3)"}

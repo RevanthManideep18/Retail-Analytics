@@ -67,7 +67,7 @@ Terms are added when a milestone first uses them.
 | **Generic / singular test** | Generic: reusable with arguments (`unique`, `expression_is_true`). Singular: one specific SQL file. | M5 |
 | **Unit test (dbt)** | Checks a model's logic against hand-written input rows, without real data. | M5 |
 | **Test severity** | `error` fails the build; `warn` reports but continues. For conditions that are expected but worth watching. | M5 |
-| **Reconciliation** | Comparing data with an independent reference (counts, sums, a rebuild). Catches missing or stale data that rule tests can't. | M5 (preview) |
+| **Reconciliation** | Comparing data with an independent reference (counts, sums, a rebuild). Catches missing or stale data that rule tests can't. Here: a chain from raw to marts where every difference has a name. | M5, M8 |
 | **Star schema** | A fact table in the middle, joined to dimension tables around it. | M6 |
 | **Fact table** | One row per event (here: an invoice line), holding keys and numeric measures. | M6 |
 | **Dimension table** | Descriptive context for facts (dates, products, customers), one row per thing. | M6 |
@@ -88,3 +88,11 @@ Terms are added when a milestone first uses them.
 | **Unknown member** | One fixed dimension row for facts with no key at all (sales without a customer). | M7 |
 | **Early-arriving fact** | A fact dated before its dimension member's first record. Here it joins a "not yet known" version: the customer is kept, the attributes are unknown. | M7 |
 | **Out-of-order event** | An event that arrives after events with later timestamps. Rebuilding from full history puts it in place. | M7 |
+| **Mart** | A table built to answer one recurring question, with business definitions applied. | M8 |
+| **Macro (dbt)** | A reusable piece of SQL. Used here so "net sales" is defined in exactly one place. | M8 |
+| **Net sales** | Product sales + service charges + cancellations. Keeps a sale even if its debt is later written off. | M8 |
+| **Net sales after bad debt** | Net sales + bad-debt write-offs (negative): a named management measure, shown with its bridge. | M8 |
+| **Cancellation rate** | Cancelled value ÷ product sales value. NULL when nothing was sold (0/0 isn't 0%). | M8 |
+| **Stale build** | Derived tables that weren't rebuilt after their inputs changed. Caught by comparing fact to current. | M8 |
+| **Half away from zero / half to even** | Two rounding rules for an exact half: 2.345 → 2.35 or 2.34. Mixing them gave one report two totals. | M8 |
+| **Control totals** | Counts and sums sent by a source with its data, so the receiver can prove nothing was lost in transit. | M8 |

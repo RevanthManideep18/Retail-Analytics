@@ -31,7 +31,7 @@ Everything runs locally and **sequentially** (one heavy stage at a time) to stay
 | 5 | dbt foundations: sources, staging models, tests, contracts | **implemented** |
 | 6 | Dimensional model: date, product, sales-line fact; grain of every table; money and cancellation rules | **implemented** |
 | 7 | SCD Type 2 customers from a synthetic change feed; historical joins; overlap tests | **implemented** |
-| 8 | Marts, reconciliation, SQL examples, compact report | planned |
+| 8 | Marts, reconciliation, SQL examples, compact report | **implemented** |
 | 9 | Runner: run IDs, retries, stage status, CLI, safe publish, metrics, schema-change log | planned |
 | 10 | Incident injection and recovery runbook, incremental vs rebuild comparison, optional real data, lineage, test report | planned |
 
@@ -164,6 +164,19 @@ fct_sales_lines.customer_key = version where valid_from <= invoice_ts_utc < vali
 |---|---|---|
 | `stg_customer_changes` | one row of an accepted feed file | (file, row values) |
 | `dim_customer` | one version of a customer's country + segment | `customer_key` = md5(customer_id \| valid_from)[:16] |
+
+## Implemented now (Milestone 8)
+
+```
+fct_sales_lines + dims ─► macros/money.sql (net_sales, gbp: one definition)
+   ├─► mart_sales_daily        one date (zeros for quiet days)
+   ├─► mart_sales_monthly      one month (gross, cancellations, net, excluded, rate)
+   ├─► mart_product_monthly    product × month
+   └─► mart_customer_summary   one customer_id (current attributes)
+reconcile: raw − rejected = staged − superseded − withheld = current = fact → marts (exact)
+report:    reports/retail_report.md (marts + data quality + reconciliation + definitions)
+sql/:      7 runnable example queries, each tested
+```
 
 ## Future production extensions (not implemented)
 

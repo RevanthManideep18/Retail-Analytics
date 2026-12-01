@@ -10,56 +10,16 @@ import duckdb
 import pytest
 import yaml
 
-from retail_warehouse import fixtures
-from retail_warehouse.current import refresh_current
-from retail_warehouse.dbt_runner import DBT_PROJECT_DIR, run_dbt
-from retail_warehouse.ingest import ingest_file
+from pipeline_helpers import CONTRACT_PATH, CONTRACTS, build_pipeline, dbt, statuses, warehouse
+from retail_warehouse.dbt_runner import DBT_PROJECT_DIR
 from retail_warehouse.stage import StagingContract, stage_ingestion
-from retail_warehouse.staging_store import write_staging
 
-ROOT = Path(__file__).resolve().parents[1]
-CONTRACTS = ROOT / "contracts"
-CONTRACT_PATH = CONTRACTS / "sales_line_staging.v1.json"
 STAGING_YML = DBT_PROJECT_DIR / "models" / "staging" / "_staging.yml"
 
 
 @pytest.fixture(scope="module")
 def built(tmp_path_factory):
-    """Run the whole Milestone 1-4 pipeline once into temp folders, plus the
-    Milestone 7 customer change feed (read by dbt, not by Python staging)."""
-    base = tmp_path_factory.mktemp("pipeline")
-    raw, staging, current = base / "raw", base / "staging", base / "current"
-    contract = StagingContract.load(CONTRACT_PATH)
-    inputs = [
-        fixtures.write_fixture(base / "in" / "main.csv"),
-        fixtures.write_malformed_fixture(base / "in" / "bad.csv"),
-        fixtures.write_delivery("01", base / "in" / "d1.csv"),
-        fixtures.write_delivery("02", base / "in" / "d2.csv"),
-    ]
-    for path in inputs:
-        record = ingest_file(path, "online_retail_synthetic", raw, CONTRACTS)
-        write_staging(stage_ingestion(raw, record["ingestion_id"], contract), staging, CONTRACT_PATH)
-    refresh_current(staging, current, raw)
-    for name in fixtures.CUSTOMER_CHANGES:
-        path = fixtures.write_customer_changes(name, base / "in" / fixtures.customer_changes_filename(name))
-        assert ingest_file(path, "customer_changes_synthetic", raw, CONTRACTS)["status"] == "accepted"
-    return base
-
-
-def dbt(base: Path, args, current: Path | None = None, project_dir: Path = DBT_PROJECT_DIR):
-    return run_dbt(
-        args,
-        current_root=current or base / "current",
-        staging_root=base / "staging",
-        warehouse_path=base / "warehouse" / f"{(current or base).name}.duckdb",
-        raw_root=base / "raw",
-        target_path=base / "target" / (current or base).name,
-        project_dir=project_dir,
-    )
-
-
-def statuses(result) -> dict[str, str]:
-    return {r.node.name: str(r.status) for r in result.result.results}
+    return build_pipeline(tmp_path_factory.mktemp("pipeline"))
 
 
 EXPECTED_WARNINGS = {
@@ -141,11 +101,6 @@ def test_dbt_contract_matches_the_json_staging_contract():
     for name, json_type in json_types.items():
         assert name in dbt_types, f"{name} is in the JSON contract but not in dbt"
         assert dbt_types[name] == aliases.get(json_type, json_type), name
-
-
-def warehouse(built: Path):
-    # Plain connect (see test_build_passes_on_pipeline_output...): same settings as dbt's connection.
-    return duckdb.connect(str(built / "warehouse" / f"{built.name}.duckdb"))
 
 
 def test_fact_splits_money_by_line_category(built):

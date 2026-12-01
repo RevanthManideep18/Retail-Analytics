@@ -4,7 +4,7 @@ A production-inspired, local batch data platform for learning data engineering. 
 
 Built with Python, DuckDB, Parquet, dbt and pytest. The default path needs no cloud, credentials, Docker or network: it runs on a deterministic **synthetic** fixture. The real [UCI Online Retail](https://doi.org/10.24432/C5BW33) dataset (CC BY 4.0) will be an optional download in a later milestone. See [docs/sources.md](docs/sources.md) for attribution.
 
-**Status: Milestones 1–7 of 10 are implemented (raw landing; contracts and row identity; partitioned Parquet staging; incremental current layer; dbt foundations; dimensional model; SCD Type 2 customers).** See [docs/architecture.md](docs/architecture.md) for the full plan.
+**Status: Milestones 1–8 of 10 are implemented (raw landing; contracts and row identity; partitioned Parquet staging; incremental current layer; dbt foundations; dimensional model; SCD Type 2 customers; marts, reconciliation and report).** See [docs/architecture.md](docs/architecture.md) for the full plan.
 
 ## Setup
 
@@ -35,7 +35,9 @@ Pinned: DuckDB 1.5.5, dbt-core 1.12.7, dbt-duckdb 1.11.1, pytest 9.2.0. `require
 .venv/bin/python -m retail_warehouse verify-current         # compare published rows with a full rebuild
 .venv/bin/python -m retail_warehouse dbt build              # dbt models + tests → data/warehouse/retail.duckdb
 .venv/bin/python -m retail_warehouse dbt test --select stg_sales_lines   # any dbt arguments pass through
-.venv/bin/python -m pytest                                  # 92 offline tests
+.venv/bin/python -m retail_warehouse reconcile              # raw → staging → current → fact → marts, every difference explained
+.venv/bin/python -m retail_warehouse report                 # reports/retail_report.md
+.venv/bin/python -m pytest                                  # 111 offline tests
 ```
 
 `ingest` exit codes: `0` accepted or repeated (safe no-op), `2` stored but rejected (schema or encoding), `1` nothing recorded (missing file, unknown source).
@@ -100,6 +102,20 @@ GROUP BY ALL;
 
 See [ADR 0011](docs/adr/0011-scd2-customers.md).
 
+### Marts, reconciliation and report (Milestone 8)
+
+Four marts in `main_marts` answer the recurring questions: `mart_sales_daily`, `mart_sales_monthly`, `mart_product_monthly`, `mart_customer_summary`. **Net sales** = product sales + service charges + cancellations, defined once in `dbt/macros/money.sql`; bad-debt adjustments are excluded. `reconcile` follows every record from raw files to the marts and names each difference (rejected, superseded, withheld), and catches a warehouse that wasn't rebuilt. `report` writes `reports/retail_report.md`. Example queries live in [`sql/`](sql/). See [ADR 0012](docs/adr/0012-marts-reconciliation-report.md).
+
+Full run, from an empty `data/` folder:
+
+```bash
+rw() { .venv/bin/python -m retail_warehouse "$@"; }   # a function works in zsh and bash; "$P" wouldn't in zsh
+for f in online_retail_synthetic_v1 online_retail_synthetic_malformed_v1 online_retail_synthetic_delivery_01_v1 online_retail_synthetic_delivery_02_v1; do
+  rw ingest --source-name online_retail_synthetic data/fixtures/$f.csv; done
+for n in 01 02; do rw ingest --source-name customer_changes_synthetic data/fixtures/customer_changes_synthetic_${n}_v1.csv; done
+rw stage && rw refresh-current && rw dbt build && rw reconcile && rw report
+```
+
 ```sql
 SELECT d.year_month, sum(f.product_sales_amount) AS product_sales, sum(f.cancellation_amount) AS cancellations
 FROM main_warehouse.fct_sales_lines f JOIN main_warehouse.dim_date d USING (date_key)
@@ -144,6 +160,6 @@ Two **delivery** files simulate later arrivals for Milestone 4:
 - [Architecture and plan](docs/architecture.md)
 - [Glossary](docs/glossary.md)
 - [Learning journal](docs/learning_journal.md)
-- Architecture decision records: [0001 environment](docs/adr/0001-python-environment-and-lockfile.md), [0002 dbt and DuckDB versions](docs/adr/0002-dbt-core-v1-with-duckdb-1-5.md), [0003 raw layer](docs/adr/0003-content-addressed-raw-layer.md), [0004 timestamps](docs/adr/0004-timestamps-uk-local-time.md), [0005 row identity](docs/adr/0005-row-identity.md), [0006 money](docs/adr/0006-money-as-decimal.md), [0007 Parquet staging](docs/adr/0007-partitioned-parquet-staging.md), [0008 incremental current layer](docs/adr/0008-incremental-current-layer.md), [0009 dbt foundations](docs/adr/0009-dbt-foundations.md), [0010 dimensional model](docs/adr/0010-dimensional-model.md), [0011 SCD2 customers](docs/adr/0011-scd2-customers.md)
+- Architecture decision records: [0001 environment](docs/adr/0001-python-environment-and-lockfile.md), [0002 dbt and DuckDB versions](docs/adr/0002-dbt-core-v1-with-duckdb-1-5.md), [0003 raw layer](docs/adr/0003-content-addressed-raw-layer.md), [0004 timestamps](docs/adr/0004-timestamps-uk-local-time.md), [0005 row identity](docs/adr/0005-row-identity.md), [0006 money](docs/adr/0006-money-as-decimal.md), [0007 Parquet staging](docs/adr/0007-partitioned-parquet-staging.md), [0008 incremental current layer](docs/adr/0008-incremental-current-layer.md), [0009 dbt foundations](docs/adr/0009-dbt-foundations.md), [0010 dimensional model](docs/adr/0010-dimensional-model.md), [0011 SCD2 customers](docs/adr/0011-scd2-customers.md), [0012 marts, reconciliation, report](docs/adr/0012-marts-reconciliation-report.md)
 - [Data sources and attribution](docs/sources.md)
 - Contracts: [`contracts/online_retail_raw.v1.json`](contracts/online_retail_raw.v1.json), [`contracts/sales_line_staging.v1.json`](contracts/sales_line_staging.v1.json), [`contracts/customer_changes_raw.v1.json`](contracts/customer_changes_raw.v1.json), [`contracts/sources.json`](contracts/sources.json)

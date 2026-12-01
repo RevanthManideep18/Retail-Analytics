@@ -9,6 +9,8 @@
     python -m retail_warehouse refresh-current [--full | --backfill-from YYYY-MM --backfill-to YYYY-MM]
     python -m retail_warehouse verify-current
     python -m retail_warehouse dbt [build | test | run | ...]
+    python -m retail_warehouse reconcile
+    python -m retail_warehouse report [--out reports/retail_report.md]
 """
 
 from __future__ import annotations
@@ -30,6 +32,8 @@ from retail_warehouse.current import (
     verify_current,
 )
 from retail_warehouse.dbt_runner import run_dbt
+from retail_warehouse.reconcile import format_reconciliation, reconcile
+from retail_warehouse.report import write_report
 from retail_warehouse.ingest import IngestionError, Manifest, ingest_file, verify_raw
 from retail_warehouse.stage import (
     StagingContract,
@@ -50,6 +54,7 @@ RAW_ROOT = PROJECT_ROOT / "data" / "raw"
 STAGING_ROOT = PROJECT_ROOT / "data" / "staging"
 CURRENT_ROOT = PROJECT_ROOT / "data" / "current"
 WAREHOUSE_PATH = PROJECT_ROOT / "data" / "warehouse" / "retail.duckdb"
+REPORT_PATH = PROJECT_ROOT / "reports" / "retail_report.md"
 FIXTURE_DIR = PROJECT_ROOT / "data" / "fixtures"
 FIXTURE_PATH = FIXTURE_DIR / f"online_retail_synthetic_v{fixtures.FIXTURE_VERSION}.csv"
 MALFORMED_PATH = FIXTURE_DIR / f"online_retail_synthetic_malformed_v{fixtures.MALFORMED_VERSION}.csv"
@@ -201,6 +206,21 @@ def cmd_dbt(args: argparse.Namespace) -> int:
     return 0 if result.success else 1
 
 
+def cmd_reconcile(args: argparse.Namespace) -> int:
+    rec = reconcile(args.raw_root, args.staging_root, args.current_root, args.warehouse_path)
+    print(format_reconciliation(rec))
+    return 0 if rec.ok else 1
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    rec = write_report(args.out, args.raw_root, args.staging_root, args.current_root, args.warehouse_path)
+    print(f"report written to {args.out}")
+    if not rec.ok:
+        logger.error("Reconciliation failed: the report starts with a warning; don't publish it")
+        return 1
+    return 0
+
+
 def cmd_inspect_staging(args: argparse.Namespace) -> int:
     sales = args.staging_root / "sales_lines"
     if not any(sales.glob("invoice_month=*/*.parquet")):
@@ -297,6 +317,14 @@ def build_parser() -> argparse.ArgumentParser:
     dbt = commands.add_parser("dbt", help="run dbt (default: build = run models + all tests)")
     dbt.add_argument("dbt_args", nargs=argparse.REMAINDER, help="passed to dbt, e.g. build, test, run")
     dbt.set_defaults(handler=cmd_dbt)
+
+    commands.add_parser(
+        "reconcile", help="follow every sales record from raw to the marts; explain each difference"
+    ).set_defaults(handler=cmd_reconcile)
+
+    report = commands.add_parser("report", help="write the compact Markdown report from the marts")
+    report.add_argument("--out", type=Path, default=REPORT_PATH)
+    report.set_defaults(handler=cmd_report)
 
     commands.add_parser(
         "verify-current", help="compare the current layer with a full rebuild"
