@@ -90,7 +90,7 @@ Terms are added when a milestone first uses them.
 | **Out-of-order event** | An event that arrives after events with later timestamps. Rebuilding from full history puts it in place. | M7 |
 | **Mart** | A table built to answer one recurring question, with business definitions applied. | M8 |
 | **Macro (dbt)** | A reusable piece of SQL. Used here so "net sales" is defined in exactly one place. | M8 |
-| **Net sales** | Product sales + service charges (net of refunds) + discounts + product cancellations. Keeps a sale even if its debt is later written off; fees, gift vouchers and unclassified codes are outside it (ADR 0015). | M8, M10 |
+| **Net sales** | Product sales + service charges (net of refunds) + manual adjustments + discounts + product cancellations. Keeps a sale even if its debt is later written off; fees, gift vouchers and unclassified codes are outside it (ADR 0015). | M8, M10 |
 | **Net sales after bad debt** | Net sales + bad-debt write-offs (negative): a named management measure, shown with its bridge. | M8 |
 | **Cancellation rate** | Cancelled value ÷ product sales value. NULL when nothing was sold (0/0 isn't 0%). | M8 |
 | **Stale build** | Derived tables that weren't rebuilt after their inputs changed. Caught by comparing fact to current. | M8 |
@@ -124,3 +124,6 @@ Terms are added when a milestone first uses them.
 | **Write then rename** | Writing to a temporary name and renaming when complete: readers see the whole file or none of it. | M3, M9 review |
 | **Ready marker** | A separate empty file the sender writes last, meaning "the data file is complete". | M9 review |
 | **Retention rule** | How many old copies (here: failed candidates) to keep before deleting, so debugging leftovers can't fill the disk. | M9 review |
+| **Reversed order** | A sale and its exact mirror-image cancellation within an hour: an order undone, not goods returned. Kept in the figures, left out of a second cancellation rate. | ADR 0016 |
+| **Manual adjustment** | A line entered by hand (`M`, `S`): charges and credits to the customer. Inside net sales, shown separately. | ADR 0016 |
+| **Independent check** | Comparing a result with a figure computed by someone else from the same data (here, the published UCI total). | ADR 0016 |

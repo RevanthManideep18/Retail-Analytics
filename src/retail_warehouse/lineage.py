@@ -74,10 +74,10 @@ NET_SALES_TRACE = [
     ColumnStep("warehouse", "fct_sales_lines",
                ("line_type", "line_category", "product_sales_amount", "service_charge_amount", "discount_amount",
                 "cancellation_amount", "adjustment_amount", "stock_adjustment_amount", "fee_amount",
-                "gift_voucher_amount", "unclassified_amount"),
+                "gift_voucher_amount", "unclassified_amount", "manual_adjustment_amount", "is_reversed_order"),
                "category = document type × line type; each line's amount in exactly one column, 0 in the others"),
     ColumnStep("mart", "mart_sales_monthly", ("net_sales_exact", "net_sales_gbp"),
-               "net_sales() macro: product sales + service charges + discounts + product cancellations "
+               "net_sales() macro: product sales + service charges + manual adjustments + discounts + product cancellations "
                "(bad debt, fees, gift vouchers, unclassified excluded); summed exactly, rounded to pence once"),
     ColumnStep("report", "reports/retail_report.md", ("net_sales_gbp",),
                "headline and monthly table; reconciliation re-checks it against the fact"),

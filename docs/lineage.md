@@ -109,7 +109,7 @@ Sources (read in place, nothing copied):
 | `dim_customer` | warehouse (tables) | table | `stg_customer_changes`, `stg_sales_lines` | `fct_sales_lines`, `mart_customer_summary`, `report.py`, `sql/04_net_sales_by_segment_as_was_vs_as_is.sql`, `sql/06_customers_who_moved.sql` | 12 |
 | `dim_date` | warehouse (tables) | table | `stg_sales_lines` | `fct_sales_lines`, `mart_product_monthly`, `mart_sales_daily`, `mart_sales_monthly` | 7 |
 | `dim_product` | warehouse (tables) | table | `stg_sales_lines`, `stock_code_reference` | `fct_sales_lines`, `mart_product_monthly`, `report.py`, `unclassified_stock_codes` | 11 |
-| `fct_sales_lines` | warehouse (tables) | table | `dim_customer`, `dim_date`, `dim_product`, `stg_sales_lines` | `mart_customer_summary`, `mart_product_monthly`, `mart_sales_daily`, `mart_sales_monthly`, `report.py`, `sql/04_net_sales_by_segment_as_was_vs_as_is.sql`, `unclassified_stock_codes` | 18 |
+| `fct_sales_lines` | warehouse (tables) | table | `dim_customer`, `dim_date`, `dim_product`, `stg_sales_lines` | `mart_customer_summary`, `mart_product_monthly`, `mart_sales_daily`, `mart_sales_monthly`, `report.py`, `sql/04_net_sales_by_segment_as_was_vs_as_is.sql`, `unclassified_stock_codes` | 19 |
 | `unclassified_stock_codes` | warehouse (tables) | table | `dim_product`, `fct_sales_lines` | `report.py` | 3 |
 | `mart_customer_summary` | marts (tables) | table | `dim_customer`, `fct_sales_lines` | `report.py`, `sql/06_customers_who_moved.sql` | 3 |
 | `mart_product_monthly` | marts (tables) | table | `dim_date`, `dim_product`, `fct_sales_lines` | `report.py`, `sql/03_top_products_by_net_sales.sql` | 4 |
@@ -128,8 +128,8 @@ Checked by `lineage`: every column named here exists in that contract or model.
 | dbt staging | `stg_sales_lines` | `line_amount`, `invoice_type`, `stock_code` | typed view over current, contract enforced; invoice_type is the DOCUMENT type |
 | reference | `stock_code_reference` | `stock_code`, `match_type`, `line_type`, `reason` | reviewed exceptions to the standard product code (seed, in git) |
 | warehouse | `dim_product` | `line_type`, `classified_by` | the LINE type: reference first, else standard product shape, else unclassified |
-| warehouse | `fct_sales_lines` | `line_type`, `line_category`, `product_sales_amount`, `service_charge_amount`, `discount_amount`, `cancellation_amount`, `adjustment_amount`, `stock_adjustment_amount`, `fee_amount`, `gift_voucher_amount`, `unclassified_amount` | category = document type × line type; each line's amount in exactly one column, 0 in the others |
-| mart | `mart_sales_monthly` | `net_sales_exact`, `net_sales_gbp` | net_sales() macro: product sales + service charges + discounts + product cancellations (bad debt, fees, gift vouchers, unclassified excluded); summed exactly, rounded to pence once |
+| warehouse | `fct_sales_lines` | `line_type`, `line_category`, `product_sales_amount`, `service_charge_amount`, `discount_amount`, `cancellation_amount`, `adjustment_amount`, `stock_adjustment_amount`, `fee_amount`, `gift_voucher_amount`, `unclassified_amount`, `manual_adjustment_amount`, `is_reversed_order` | category = document type × line type; each line's amount in exactly one column, 0 in the others |
+| mart | `mart_sales_monthly` | `net_sales_exact`, `net_sales_gbp` | net_sales() macro: product sales + service charges + manual adjustments + discounts + product cancellations (bad debt, fees, gift vouchers, unclassified excluded); summed exactly, rounded to pence once |
 | report | `reports/retail_report.md` | `net_sales_gbp` | headline and monthly table; reconciliation re-checks it against the fact |
 
 ## If this changes, what breaks?

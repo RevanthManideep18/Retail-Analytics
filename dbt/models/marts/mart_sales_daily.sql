@@ -10,7 +10,7 @@ select
     d.year_month,
     d.day_name,
     d.is_weekend,
-    count(distinct f.invoice_no) filter (where f.line_category in ('product_sale', 'service_charge')) as sale_invoices,
+    count(distinct f.invoice_no) filter (where f.invoice_type = 'sale' and f.line_category in ('product_sale', 'service_charge', 'manual_adjustment', 'discount')) as sale_invoices,
     count(distinct f.invoice_no) filter (where f.line_category = 'cancellation') as cancellation_invoices,
     {{ gbp('coalesce(sum(f.product_sales_amount), 0)') }} as product_sales_gbp,
     {{ gbp('coalesce(sum(f.cancellation_amount), 0)') }} as cancellations_gbp,

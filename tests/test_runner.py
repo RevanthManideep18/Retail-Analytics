@@ -297,12 +297,12 @@ def test_document_type_and_line_type_classify_each_line(base):
         "950103,GIFT_0001_50,GIFT VOUCHER 50,1,2011-11-03 10:10:00,42.55,90001,United Kingdom",
         "950103,90001,SYNTHETIC RED HEART LANTERN,2,2011-11-03 10:10:00,2.55,90001,United Kingdom",
         "C950104,D,Discount,-1,2011-11-03 10:15:00,5.00,90001,United Kingdom",
-        "C950105,S,SAMPLES,-1,2011-11-03 10:20:00,30.00,,United Kingdom",
+        "C950105,Q,MYSTERY CREDIT,-1,2011-11-03 10:20:00,30.00,,United Kingdom",
     ]))
     record = runner(base).run()
     assert record.status == "needs_attention"
     assert record.notices == [
-        "unclassified stock codes: S (1 line(s), £-30.000, kept out of net sales; see unclassified_stock_codes)"
+        "unclassified stock codes: Q (1 line(s), £-30.000, kept out of net sales; see unclassified_stock_codes)"
     ]
     con = duckdb.connect(str(paths.warehouse), read_only=True)
     try:
@@ -323,7 +323,7 @@ def test_document_type_and_line_type_classify_each_line(base):
     D = Decimal
     assert november == (D("5.10"), D("-18.00"), D("-5.00"), D("0.00"), D("-17.90"),
                         D("-500.00"), D("42.55"), D("-30.00"))
-    assert exceptions == [("S", 1)]
+    assert exceptions == [("Q", 1)]
 
 
 def test_material_unclassified_lines_block_publishing(base):
@@ -379,3 +379,31 @@ def test_mixed_synthetic_and_real_sales_block_publishing(base):
     assert stage(record, "reconcile").status == "failed"
     assert "synthetic (online_retail_synthetic) and real (uci_online_retail) sales are mixed" in stage(record, "reconcile").error
     assert sha(paths.warehouse) == before
+
+
+def test_only_exact_mirror_cancellations_within_the_hour_are_reversed_orders(base):
+    # ADR 0016: narrow on purpose; anything less exact stays a cancellation.
+    paths = make_paths(base)
+    drop(base, "online_retail_synthetic", "reversals.csv", _csv([
+        "950301,90001,SYNTHETIC RED HEART LANTERN,500,2011-11-04 09:00:00,2.55,90002,United Kingdom",
+        "C950302,90001,SYNTHETIC RED HEART LANTERN,-500,2011-11-04 09:40:00,2.55,90002,United Kingdom",   # mirror, 40 min
+        "950303,90002,SYNTHETIC WHITE TEA CUP,10,2011-11-04 10:00:00,1.25,90002,United Kingdom",
+        "C950304,90002,SYNTHETIC WHITE TEA CUP,-10,2011-11-04 11:01:00,1.25,90002,United Kingdom",       # 61 min: no
+        "950305,90003,SYNTHETIC JUMBO BAG SPOTS,10,2011-11-04 12:00:00,1.95,90002,United Kingdom",
+        "C950306,90003,SYNTHETIC JUMBO BAG SPOTS,-9,2011-11-04 12:05:00,1.95,90002,United Kingdom",      # quantity differs: no
+        "950307,90005,SYNTHETIC CAKE STAND 3 TIER,1,2011-11-04 13:00:00,10.95,90003,France",
+        "C950308,90005,SYNTHETIC CAKE STAND 3 TIER,-1,2011-11-04 13:05:00,10.95,90004,Germany",          # other customer: no
+    ]))
+    assert runner(base).run().status == "succeeded"
+    con = duckdb.connect(str(paths.warehouse), read_only=True)
+    try:
+        flagged = sorted(r[0] for r in con.execute(
+            "SELECT invoice_no FROM main_warehouse.fct_sales_lines WHERE is_reversed_order AND invoice_no LIKE '%9503%'"
+        ).fetchall())
+        rate, rate_excl, reversed_gbp = con.execute(
+            "SELECT cancellation_rate, cancellation_rate_excl_reversed, reversed_order_sales_gbp "
+            "FROM main_marts.mart_sales_monthly WHERE year_month = '2011-11'").fetchone()
+    finally:
+        con.close()
+    assert flagged == ["950301", "C950302"]
+    assert reversed_gbp == Decimal("1275.00") and rate_excl < rate

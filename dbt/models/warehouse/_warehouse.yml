@@ -71,7 +71,7 @@ models:
           - not_null
           - accepted_values:
               arguments:
-                values: [product, service_charge, discount, bad_debt, fee, gift_voucher, unclassified]
+                values: [product, service_charge, manual, discount, bad_debt, fee, gift_voucher, unclassified]
       - name: classified_by
         data_type: varchar
         data_tests:
@@ -157,7 +157,7 @@ models:
           name: fct_sales_lines_measures_add_up_to_line_amount
           arguments:
             expression: >-
-              product_sales_amount + service_charge_amount + discount_amount + cancellation_amount
+              product_sales_amount + service_charge_amount + manual_adjustment_amount + discount_amount + cancellation_amount
               + adjustment_amount + stock_adjustment_amount + fee_amount + gift_voucher_amount
               + unclassified_amount = line_amount
       - expression_is_true:
@@ -219,8 +219,8 @@ models:
           - not_null
           - accepted_values:
               arguments:
-                values: [product_sale, cancellation, service_charge, service_refund, discount, adjustment,
-                         stock_adjustment, fee, gift_voucher, unclassified]
+                values: [product_sale, cancellation, service_charge, service_refund, manual_adjustment, discount,
+                         adjustment, stock_adjustment, fee, gift_voucher, unclassified]
       - name: invoice_ts_local
         data_type: timestamp
       - name: invoice_ts_utc
@@ -244,6 +244,9 @@ models:
       - name: service_charge_amount
         data_type: decimal(18,3)
         description: service charges minus refunds of them
+      - name: manual_adjustment_amount
+        data_type: decimal(18,3)
+        description: manual lines (M, S) entered by hand, charges and credits; in net sales, shown separately (ADR 0016)
       - name: discount_amount
         data_type: decimal(18,3)
       - name: cancellation_amount
@@ -261,6 +264,12 @@ models:
       - name: unclassified_amount
         data_type: decimal(18,3)
         description: lines whose code nobody has classified yet; NOT in net sales, listed in unclassified_stock_codes
+      - name: is_reversed_order
+        data_type: boolean
+        description: >
+          a product sale and its exact mirror-image cancellation (same customer, code,
+          quantity and price) within 60 minutes: an order undone, not a return (ADR 0016)
+        data_tests: [not_null]
       - name: has_customer
         data_type: boolean
       - name: flags

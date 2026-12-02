@@ -32,7 +32,7 @@ seeds:
         data_tests:
           - accepted_values:
               arguments:
-                values: [product, service_charge, discount, bad_debt, fee, gift_voucher]
+                values: [product, service_charge, manual, discount, bad_debt, fee, gift_voucher]
       - name: reason
         description: why; a classification without a reason can't be reviewed
         data_tests: [not_null]

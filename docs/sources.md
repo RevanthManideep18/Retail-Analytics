@@ -9,6 +9,7 @@
 - **Use in this project:** download is optional and never required for tests. `python -m retail_warehouse fetch-uci` downloads the zip (or takes `--zip`), reads the workbook with the standard library, and writes the first 50,000 rows (1 Dec 2010 – 9 Jan 2011) as CSV into `data/uci/inbox/uci_online_retail/`, a data folder separate from the synthetic one. Nothing from it is committed. The citation and license are copied into every manifest record for this source (`contracts/sources.json`), and the report's banner shows them.
 - **Note:** the page reports no missing values, but the file is widely known to contain empty `CustomerID`s. Validation trusts the data, not the description.
   - *Confirmed in Milestone 10:* 17,881 of the first 50,000 lines (36%) have no customer ID; 297 have a zero price; 85 have a negative quantity without a C prefix; none are rejected by staging.
+  - *The full dataset* (`fetch-uci --rows 1000000`, written as `uci_online_retail_all.csv`): all 541,909 rows staged with 0 rejects; 135,080 (25%) without a customer; all lines total £9,747,747.93, matching the published quantity × price total. Results: ADR 0016.
 
 ## Synthetic fixture (default, offline)
 

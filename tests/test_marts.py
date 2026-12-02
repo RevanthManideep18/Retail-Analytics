@@ -160,3 +160,17 @@ def _write_rows(path: Path, rows: list[list[str]]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join([",".join(fixtures.HEADER)] + [",".join(r) for r in rows]) + "\n", encoding="utf-8")
     return path
+
+
+def test_net_sales_has_one_definition():
+    # The macro is the definition; reconciliation, the report and sql/04 each
+    # need the same columns, and a copy was missed twice (ADR 0015, 0016).
+    import re
+
+    from retail_warehouse.reconcile import NET_SALES_COLUMNS
+    macro = (ROOT / "dbt" / "macros" / "money.sql").read_text()
+    body = macro[macro.index("{% macro net_sales(") : macro.index("{%- endmacro %}")]
+    assert set(re.findall(r"\}\}(\w+_amount)", body)) == set(NET_SALES_COLUMNS)
+    example = (ROOT / "sql" / "04_net_sales_by_segment_as_was_vs_as_is.sql").read_text()
+    line = example[example.index("SELECT *,") : example.index("AS net_sales")]
+    assert set(re.findall(r"\w+_amount", line)) == set(NET_SALES_COLUMNS)

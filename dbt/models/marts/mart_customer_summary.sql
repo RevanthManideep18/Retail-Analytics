@@ -9,7 +9,7 @@ activity as (
         customer_id,
         min(invoice_ts_utc) as first_purchase_at,
         max(invoice_ts_utc) as last_purchase_at,
-        count(distinct invoice_no) filter (where line_category in ('product_sale', 'service_charge')) as sale_invoices,
+        count(distinct invoice_no) filter (where invoice_type = 'sale' and line_category in ('product_sale', 'service_charge', 'manual_adjustment', 'discount')) as sale_invoices,
         count(distinct invoice_no) filter (where line_category = 'cancellation') as cancellation_invoices,
         sum({{ net_sales() }}) as net_sales,
         sum(cancellation_amount) as cancellations

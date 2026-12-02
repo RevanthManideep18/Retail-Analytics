@@ -337,3 +337,23 @@ All results are from real runs. Environment: macOS 27.0.1, Apple M5, 16 GB RAM (
   - The runner rebuilds the current layer in full (`--incremental` stays available). The new `restatement_check` stage notes past months whose totals changed, with before and after.
   - Synthetic results unchanged (£12,574.91). UCI: cancellation rate 12.7% → 2.5%; net sales £840,620.50 → £914,198.42 (fees, vouchers and `S` moved out); `S` (SAMPLES) flagged as unclassified; December flagged as restated. The restatement check caught a change caused by a *rule*, not by data.
   - Found while building it: reconciliation and `sql/04` compute net sales by hand to cross-check the macro, and both missed the new discount term; a test with a discount line made "marts = fact" fail. A duplicated definition is a second place to update.
+
+## After Milestone 10: the full UCI dataset (2026-12-01)
+
+**What we saw** (ADR 0016)
+
+- All 541,909 rows (1 Dec 2010 – 9 Dec 2011) in 27.6 s: staging 16.5 s, dbt 7.6 s; 0 rejected; every reconciliation check passing; peak memory 2.1 GB (Python staging holds the whole file).
+- **Independent check:** all lines together = £9,747,747.93, the widely published quantity × price total for this dataset, to the penny.
+- `M` (Manual) was mostly credits, not charges (244 refunds, −£146,784, including one −£38,970 credit), making June's "service charges" negative.
+- Two giant orders were cancelled within minutes (£77,183.60 on 18 Jan, £168,469.60 on 9 Dec), pushing December's cancellation rate to 28.3%: the synthetic scenario S16, met in real data.
+- 14 unclassified codes (gift-shop `DCGS…` items and `S` SAMPLES), −£2,721.99, below the 1% limit.
+- Two small bugs of mine: missing descriptions printed as "None", and a complete download named "first1000000".
+
+**Changed as a result** (the learner asked for the suggested changes)
+
+- `M` and `S` → a `manual` line type: inside net sales, with their own column and headline line; service charges are now postage and carriage only (June positive again).
+- **Reversed orders:** a sale and its exact mirror-image cancellation (same customer, code, quantity, price) within 60 minutes are flagged. They stay in every figure; a second cancellation rate leaves them out. Full UCI: 424 pairs, £278,406.57; cancellation rate 4.7% → 2.0% without them (December 28.3% → 1.2%).
+- `DCGS` (prefix) → product. No unclassified codes remain.
+- Net sales is now defined once for Python (`NET_SALES_COLUMNS`), with a test that the dbt macro and `sql/04` match it: the copies had been missed twice.
+- The restatement check flagged all 12 past months on the first run after the change, a rule change made visible.
+- Synthetic results unchanged (£12,574.91).

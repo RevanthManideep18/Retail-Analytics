@@ -64,6 +64,20 @@ class Reconciliation:
         self.checks.append(Check(name, ok, detail))
 
 
+# Net sales outside dbt (reconciliation, the report). The dbt macro
+# net_sales() is the definition; a test fails if these columns differ from
+# the macro's, or from sql/04's (a copy was missed twice, ADR 0015/0016).
+NET_SALES_COLUMNS = (
+    "product_sales_amount", "service_charge_amount", "manual_adjustment_amount", "discount_amount",
+    "cancellation_amount",
+)
+
+
+def net_sales_sql(alias: str = "") -> str:
+    prefix = f"{alias}." if alias else ""
+    return "(" + " + ".join(prefix + c for c in NET_SALES_COLUMNS) + ")"
+
+
 UNCLASSIFIED_MATERIALITY = Decimal("0.01")  # unclassified lines above 1% of net sales fail the run (ADR 0015)
 
 
@@ -217,7 +231,7 @@ def reconcile(raw_root: Path, staging_root: Path, current_root: Path, warehouse_
         wh.execute("SET TimeZone = 'UTC'")
         fact_rows, fact_amount, fact_net = wh.execute(
             "SELECT count(*), coalesce(sum(line_amount), 0), "
-            "coalesce(sum(product_sales_amount + service_charge_amount + discount_amount + cancellation_amount), 0) "
+            f"coalesce(sum({net_sales_sql()}), 0) "
             "FROM main_warehouse.fct_sales_lines"
         ).fetchone()
         mart_all, mart_net = wh.execute(

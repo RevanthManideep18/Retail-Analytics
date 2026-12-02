@@ -2,7 +2,7 @@
   Business definitions, written ONCE and used by every mart (ADR 0012).
 
   net_sales: what the business sold, after cancellations and discounts.
-      product sales + service charges (net of refunds) + discounts + cancellations
+      product sales + service charges (net of refunds) + manual adjustments + discounts + cancellations
   Not in it (ADR 0012, ADR 0015):
       adjustment_amount        bad-debt write-offs: a later credit loss, not an
                                undoing of the sale (see net_sales_after_bad_debt)
@@ -13,7 +13,8 @@
 #}
 {% macro net_sales(alias='') -%}
     {%- set p = alias ~ '.' if alias else '' -%}
-    ({{ p }}product_sales_amount + {{ p }}service_charge_amount + {{ p }}discount_amount + {{ p }}cancellation_amount)
+    ({{ p }}product_sales_amount + {{ p }}service_charge_amount + {{ p }}manual_adjustment_amount
+     + {{ p }}discount_amount + {{ p }}cancellation_amount)
 {%- endmacro %}
 
 {#

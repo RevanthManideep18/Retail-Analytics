@@ -114,19 +114,21 @@ def test_fact_splits_money_by_line_category(built):
             ).fetchall()
         }
         measures = con.execute(
-            "SELECT sum(product_sales_amount), sum(service_charge_amount), sum(cancellation_amount), "
-            "sum(adjustment_amount), sum(stock_adjustment_amount), sum(line_amount) FROM main_warehouse.fct_sales_lines"
+            "SELECT sum(product_sales_amount), sum(service_charge_amount), sum(manual_adjustment_amount), "
+            "sum(cancellation_amount), sum(adjustment_amount), sum(stock_adjustment_amount), sum(line_amount) "
+            "FROM main_warehouse.fct_sales_lines"
         ).fetchone()
     finally:
         con.close()
     assert by_category == {
         "product_sale": (176, Decimal("75531.865")),
-        "service_charge": (2, Decimal("5053.990")),      # postage + manual
+        "service_charge": (1, Decimal("54.000")),        # postage
+        "manual_adjustment": (1, Decimal("4999.990")),   # a manual line (ADR 0016)
         "cancellation": (2, Decimal("-68010.950")),
         "adjustment": (1, Decimal("-1500.000")),         # bad debt
         "stock_adjustment": (1, Decimal("0.000")),       # 'damaged', zero price
     }
-    assert sum(measures[:5]) == measures[5]
+    assert sum(measures[:6]) == measures[6]
 
 
 def test_dim_date_is_a_full_calendar_and_dim_product_picks_sales_descriptions(built):

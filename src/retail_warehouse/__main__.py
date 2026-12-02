@@ -363,6 +363,8 @@ def cmd_fetch_uci(args: argparse.Namespace) -> int:
             download(zip_path)
     out = args.inbox / "uci_online_retail" / f"uci_online_retail_first{args.rows}.csv"
     count = convert(zip_path, out, args.rows)
+    if count < args.rows:  # the whole dataset fit under the limit: say so in the name
+        out = out.replace(out.with_name("uci_online_retail_all.csv"))
     print(f"wrote {count:,} rows to {out}")
     print("Chen, D. (2015). Online Retail [Dataset]. UCI Machine Learning Repository. "
           "https://doi.org/10.24432/C5BW33 (CC BY 4.0)")

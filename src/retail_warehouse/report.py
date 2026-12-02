@@ -16,7 +16,7 @@ import duckdb
 
 from retail_warehouse.current import RefreshState
 from retail_warehouse.ingest import Manifest
-from retail_warehouse.reconcile import Reconciliation, reconcile
+from retail_warehouse.reconcile import Reconciliation, net_sales_sql, reconcile
 from retail_warehouse.stage import SALES_RAW_CONTRACT
 
 
@@ -91,17 +91,22 @@ def build_report(
             "SELECT min(invoice_ts_local)::date, max(invoice_ts_local)::date FROM main_warehouse.fct_sales_lines"
         )
         totals = one("""
-            SELECT sum(product_sales_gbp), sum(service_charges_gbp), sum(discounts_gbp), sum(cancellations_gbp),
-                   sum(net_sales_gbp), sum(excluded_adjustments_gbp), sum(net_sales_after_bad_debt_gbp),
-                   sum(sale_invoices), round(sum(net_sales_exact), 2),
+            SELECT sum(product_sales_gbp), sum(service_charges_gbp), sum(manual_adjustments_gbp), sum(discounts_gbp),
+                   sum(cancellations_gbp), sum(net_sales_gbp), sum(excluded_adjustments_gbp),
+                   sum(net_sales_after_bad_debt_gbp), sum(sale_invoices), round(sum(net_sales_exact), 2),
                    -sum(cancellations_gbp) / nullif(sum(product_sales_gbp), 0),
                    sum(fees_gbp), sum(gift_vouchers_gbp), sum(unclassified_gbp)
             FROM main_marts.mart_sales_monthly""")
+        reversed_orders = one("""
+            SELECT count(*) FILTER (WHERE line_category = 'cancellation'),
+                   coalesce(sum(product_sales_amount), 0),
+                   coalesce(sum(cancellation_amount), 0)
+            FROM main_warehouse.fct_sales_lines WHERE is_reversed_order""")
         customers = one("SELECT count(*), count(*) FILTER (WHERE has_moved_country), "
                         "count(*) FILTER (WHERE is_inferred) FROM main_marts.mart_customer_summary")
         months = many("""
             SELECT year_month, sale_invoices, customers, product_sales_gbp, service_charges_gbp,
-                   cancellations_gbp, net_sales_gbp, cancellation_rate
+                   cancellations_gbp, net_sales_gbp, cancellation_rate, cancellation_rate_excl_reversed
             FROM main_marts.mart_sales_monthly WHERE sale_invoices > 0 OR cancellation_invoices > 0
             ORDER BY year_month""")
         quiet = [m for (m,) in many(
@@ -128,12 +133,12 @@ def build_report(
             SELECT reason, count(*) FROM (SELECT unnest(reasons) AS reason FROM main_staging.stg_rejected_lines)
             GROUP BY 1 ORDER BY 2 DESC, 1""")
         rejected_lines = one("SELECT count(*) FROM main_staging.stg_rejected_lines")[0]
-        no_customer = one("""
-            SELECT count(*), sum(product_sales_amount + service_charge_amount + discount_amount + cancellation_amount)
+        no_customer = one(f"""
+            SELECT count(*), sum({net_sales_sql()})
             FROM main_warehouse.fct_sales_lines WHERE customer_id IS NULL""")
-        before_known = one("""
+        before_known = one(f"""
             SELECT count(*), count(DISTINCT f.customer_id),
-                   sum(f.product_sales_amount + f.service_charge_amount + f.discount_amount + f.cancellation_amount)
+                   sum({net_sales_sql("f")})
             FROM main_warehouse.fct_sales_lines f JOIN main_warehouse.dim_customer c USING (customer_key)
             WHERE c.is_not_yet_known""")
         feed_rejects = one("SELECT count(*) FROM main_staging.stg_customer_changes WHERE len(reject_reasons) > 0")[0]
@@ -141,8 +146,11 @@ def build_report(
     finally:
         con.close()
 
-    (product_sales, service, discounts, cancellations, net, excluded, after_bad_debt, invoices, net_exact, rate,
-     fees, vouchers, unclassified_total) = totals
+    (product_sales, service, manual, discounts, cancellations, net, excluded, after_bad_debt, invoices, net_exact,
+     rate, fees, vouchers, unclassified_total) = totals
+    reversed_pairs, reversed_sales, reversed_cancellations = reversed_orders
+    rate_excl = (-(cancellations - reversed_cancellations) / (product_sales - reversed_sales)
+                 if product_sales and product_sales != reversed_sales else None)
     out: list[str] = ["# Retail sales report", ""]
     if not rec.ok:
         out += ["> **WARNING: reconciliation failed. Do not use these numbers.** "
@@ -157,7 +165,8 @@ def build_report(
         "",
         table(["Measure", "Value"], [
             ["Product sales (gross)", gbp(product_sales)],
-            ["+ Service charges (postage, manual lines; net of refunds)", gbp(service)],
+            ["+ Service charges (postage, carriage; net of refunds)", gbp(service)],
+            ["+ Manual adjustments (M, S: entered by hand, charges and credits)", gbp(manual)],
             ["+ Discounts", gbp(discounts)],
             ["+ Cancellations (products)", gbp(cancellations)],
             ["**= Net sales** (revenue measure)", f"**{gbp(net)}**"],
@@ -167,6 +176,8 @@ def build_report(
             ["*Not in net sales:* gift vouchers (stored value)", gbp(vouchers)],
             ["*Not in net sales:* unclassified codes (see data quality)", gbp(unclassified_total)],
             ["Cancellation rate (product cancellations ÷ product sales)", pct(rate)],
+            [f"Cancellation rate without orders reversed within the hour ({reversed_pairs} line pair(s), "
+             f"{gbp(reversed_sales)})", pct(rate_excl)],
             ["Sale invoices", f"{invoices:,}"],
             ["Customers (moved country / inferred)", f"{customers[0]} ({customers[1]} / {customers[2]})"],
         ], right={1}),
@@ -178,9 +189,10 @@ def build_report(
     out += [
         "## By month",
         "",
-        table(["Month", "Invoices", "Customers", "Product sales", "Service", "Cancellations", "Net sales", "Cancelled"],
-              [[m, i, c, gbp(p), gbp(s), gbp(x), gbp(n), pct(r)] for m, i, c, p, s, x, n, r in months],
-              right={1, 2, 3, 4, 5, 6, 7}),
+        table(["Month", "Invoices", "Customers", "Product sales", "Service", "Cancellations", "Net sales", "Cancelled",
+               "Without reversed orders"],
+              [[m, i, c, gbp(p), gbp(s), gbp(x), gbp(n), pct(r), pct(e)] for m, i, c, p, s, x, n, r, e in months],
+              right={1, 2, 3, 4, 5, 6, 7, 8}),
         "",
     ]
     if quiet:
@@ -193,7 +205,7 @@ def build_report(
         "",
         "Lines that aren't products are listed separately, with their line type, so a manual entry or a fee "
         "can't top the product ranking: "
-        + (", ".join(f"{c} ({d}, {t}) {gbp(v)}" for c, d, t, v in other_lines) or "none") + ".",
+        + (", ".join(f"{c} ({d or 'no description'}, {t}) {gbp(v)}" for c, d, t, v in other_lines) or "none") + ".",
         "",
         "## Customers",
         "",
@@ -217,7 +229,7 @@ def build_report(
              if state and state.unresolved_corrections else "none"],
             ["Pending backfill", ", ".join(state.pending_backfill) if state and state.pending_backfill else "none"],
             ["Unclassified stock codes (kept out of net sales)",
-             "; ".join(f"{c} ({d}) {n} line(s) {gbp(a)}" for c, d, n, a in unclassified)
+             "; ".join(f"{c} ({d or 'no description'}) {n} line(s) {gbp(a)}" for c, d, n, a in unclassified)
              + " — classify in dbt/seeds/stock_code_reference.csv" if unclassified else "none"],
         ]),
         "",
@@ -236,6 +248,9 @@ def build_report(
         "",
         "- **Net sales** = product sales + service charges (net of refunds) + discounts + product cancellations. "
         "It keeps a sale even if its debt is later written off: the write-off is a separate credit loss.",
+        "- **Reversed orders**: a product sale and its exact mirror-image cancellation (same customer, code, "
+        "quantity, price) within 60 minutes: an order undone, not a return. Both stay in the figures; the second "
+        "cancellation rate leaves them out.",
         "- **Document type and line type** are separate: a C invoice makes a product line a cancellation and a "
         "service line a refund, and leaves a fee a fee. Fees, gift vouchers and unclassified codes are outside "
         "net sales (listed in the headline so nothing disappears).",

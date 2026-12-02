@@ -31,7 +31,7 @@ models:
           name: mart_sales_monthly_net_is_gross_plus_cancellations
           arguments:
             # holds on exact totals; rounded columns may differ by a penny each
-            expression: "abs(product_sales_gbp + service_charges_gbp + discounts_gbp + cancellations_gbp - net_sales_gbp) <= 0.02"
+            expression: "abs(product_sales_gbp + service_charges_gbp + manual_adjustments_gbp + discounts_gbp + cancellations_gbp - net_sales_gbp) <= 0.03"
       - expression_is_true:
           name: mart_sales_monthly_bad_debt_bridge_adds_up
           arguments:
@@ -50,6 +50,7 @@ models:
       - {name: lines_without_customer, data_type: bigint}
       - {name: product_sales_gbp, data_type: "decimal(18,2)"}
       - {name: service_charges_gbp, data_type: "decimal(18,2)"}
+      - {name: manual_adjustments_gbp, data_type: "decimal(18,2)", description: "manual lines (M, S), in net sales (ADR 0016)"}
       - {name: discounts_gbp, data_type: "decimal(18,2)"}
       - {name: cancellations_gbp, data_type: "decimal(18,2)", description: product cancellations only (ADR 0015)}
       - {name: net_sales_gbp, data_type: "decimal(18,2)"}
@@ -59,6 +60,8 @@ models:
       - {name: gift_vouchers_gbp, data_type: "decimal(18,2)", description: "gift vouchers, NOT in net sales"}
       - {name: unclassified_gbp, data_type: "decimal(18,2)", description: "unclassified codes, NOT in net sales"}
       - {name: cancellation_rate, data_type: "decimal(9,4)", description: "-cancellations / product sales"}
+      - {name: reversed_order_sales_gbp, data_type: "decimal(18,2)", description: "product sales undone within the hour by a mirror-image cancellation"}
+      - {name: cancellation_rate_excl_reversed, data_type: "decimal(9,4)", description: "the cancellation rate with reversed orders taken out of both sides"}
       - {name: net_sales_exact, data_type: "decimal(18,3)"}
       - {name: all_lines_exact, data_type: "decimal(18,3)", description: every line's amount, including excluded ones}
 

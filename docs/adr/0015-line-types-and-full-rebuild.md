@@ -74,6 +74,7 @@ The cancellation rate uses product cancellations only.
   - December was flagged as restated.
 - With the default full rebuild there's no pending backfill, so runbook section A1 applies only to `--incremental`. The new section A6 covers restated months, and A7 covers unclassified codes.
 - **Drill D5 changed meaning:** a deleted current-layer partition is now simply recreated by the next (full) run. Detection still matters for `--incremental`, which trusts what is on disk, so D5 tests both: caught at reconcile in incremental mode, repaired by a default run.
+- *Revised by ADR 0016 (the full UCI run):* `M` and `S` became a `manual` line type, shown separately inside net sales; `DCGS` (prefix) became product; reversed orders are flagged.
 - `M` (manual) stays a service charge, as before. It's listed in the reference with a note to review it if the source documents it otherwise.
 - Reconciliation and `sql/04` compute net sales by hand to check the macro independently; both had to be updated for discounts. A missed copy was caught by a test (a discount line made "marts = fact" fail).
 - The marts gained columns (`discounts_gbp`, `fees_gbp`, `gift_vouchers_gbp`, `unclassified_gbp`). Adding columns doesn't break anyone, so the schema check logged them and didn't block.
