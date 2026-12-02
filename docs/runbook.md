@@ -25,11 +25,13 @@ All commands assume `rw() { .venv/bin/python -m retail_warehouse "$@"; }`.
 | readers get `IO Error`; notice: `published warehouse was unreadable` | [D6](#d6) |
 | `dbt_build` failed | [D7](#d7) |
 | a published change broke a consumer | [D8](#d8) |
-| notice: `pending backfill: ...` | [A1](#a1) |
+| notice: `pending backfill: ...` (only with `run --incremental`) | [A1](#a1) |
 | notice: `unresolved corrections: ...` | [A2](#a2) |
 | `Not started: run ... is still running` | [A3](#a3) |
 | `gave up after 3 attempts` | [A4](#a4) |
 | `schema_check` failed: `breaking change to public mart columns` | [A5](#a5) |
+| notice: `past months restated: ...` | [A6](#a6) |
+| notice: `unclassified stock codes: ...`, or `reconcile` failed: `unclassified lines within materiality` | [A7](#a7) |
 
 ---
 
@@ -74,11 +76,12 @@ All commands assume `rw() { .venv/bin/python -m retail_warehouse "$@"; }`.
 <a id="d5"></a>
 ## D5 · Current-layer partition lost
 
-- **You see:** exit `1` at `reconcile`: `N staged row(s) missing from current for no recorded reason` and `current = full rebuild from staging: differs in <month>`.
-- **Why nothing broke for readers:** the check runs against the candidate; the published warehouse is untouched.
+- **Default (full rebuild, ADR 0015):** the next `rw run` rebuilds the current layer from staging, so the lost folder is recreated before dbt reads it. Readers never see the loss.
+- **With `rw run --incremental`:** exit `1` at `reconcile`: `N staged row(s) missing from current for no recorded reason` and `current = full rebuild from staging: differs in <month>`. The published warehouse is untouched (the check runs against the candidate).
 - **Confirm:** `rw verify-current` lists the month(s); `ls data/current/sales_lines/`.
-- **Fix:** `rw refresh-current --full`, then `rw run`. The current layer is derived from staging, so rebuilding it is always safe.
+- **Fix:** `rw run` (or `rw refresh-current --full`, then `rw run --incremental`). The current layer is derived from staging, so rebuilding it is always safe.
 - **If staging is damaged too:** `rw stage --all` first (staging is derived from raw).
+- **Then:** find out what deleted it; derived data being recreated doesn't explain why it vanished.
 - **Check:** `rw reconcile` all PASS; net sales match the last good report.
 
 <a id="d6"></a>
@@ -109,8 +112,9 @@ All commands assume `rw() { .venv/bin/python -m retail_warehouse "$@"; }`.
 ---
 
 <a id="a1"></a>
-## A1 · Pending backfill
+## A1 · Pending backfill (incremental mode only)
 
+- Since ADR 0015 the runner rebuilds the current layer in full, so this only happens with `rw run --incremental`.
 - **You see:** exit `3`; notice `pending backfill: 2010-12, 2011-01`. Newer data **was** published; those months still show their old figures.
 - **Fix:** `rw verify-current` to see the differences, then `rw refresh-current --backfill-from 2010-12 --backfill-to 2011-01` and `rw run`. Tell report owners which published months change (see the Milestone 7 review on restating closed periods).
 
@@ -137,3 +141,19 @@ All commands assume `rw() { .venv/bin/python -m retail_warehouse "$@"; }`.
 
 - **You see:** exit `1` at `schema_check`: `breaking change to public mart columns: main_marts....`.
 - **Fix:** agree the change with the people who query those columns. When they're ready, `rw run --allow-schema-change` (the run then needs attention and logs the change). If it wasn't intended, revert the model.
+
+<a id="a6"></a>
+## A6 · Past months restated
+
+- **You see:** exit `3`; notice `past months restated: 2010-12 net sales £X → £Y`. The new build **was** published, and it changes figures for months people may already have reported.
+- **Why:** a late correction or late sale for an old month (data), or a classification or definition change (rules). Details per month: `data/runs/restatements.jsonl`.
+- **Fix:** nothing to repair if the change is right. **Tell the report owners** which months changed, by how much, and why. If finance keeps closed periods closed, agree whether the change is restated or posted as an adjustment in the current period (Milestone 7 review).
+- **If the change is wrong:** `rw rollback` ([D8](#d8)), then find the file or rule that caused it.
+
+<a id="a7"></a>
+## A7 · Unclassified stock codes
+
+- **You see:** exit `3`; notice `unclassified stock codes: S (2 line(s), £-64.95, ...)`. Or exit `1` at `reconcile`: `unclassified lines within materiality` when their total is above 1% of net sales (nothing published).
+- **Why it's not in net sales:** a code that is neither a standard product code nor in the reference is never guessed. It's kept out of net sales and listed in `main_warehouse.unclassified_stock_codes` (description, lines, amount, first and last seen).
+- **Fix:** decide what the code is, with the data or finance owner, and add one row to `dbt/seeds/stock_code_reference.csv`: code, `exact` or `prefix`, line type, **reason**. Commit it (the decision is reviewed in git), then `rw run`.
+- **Check:** the notice is gone; the code appears in the report's non-product list with its line type. Expect a restatement notice ([A6](#a6)) for past months that contained it.

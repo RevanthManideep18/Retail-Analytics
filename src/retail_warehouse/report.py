@@ -91,10 +91,11 @@ def build_report(
             "SELECT min(invoice_ts_local)::date, max(invoice_ts_local)::date FROM main_warehouse.fct_sales_lines"
         )
         totals = one("""
-            SELECT sum(product_sales_gbp), sum(service_charges_gbp), sum(cancellations_gbp), sum(net_sales_gbp),
-                   sum(excluded_adjustments_gbp), sum(net_sales_after_bad_debt_gbp), sum(sale_invoices),
-                   round(sum(net_sales_exact), 2),
-                   -sum(cancellations_gbp) / nullif(sum(product_sales_gbp), 0)
+            SELECT sum(product_sales_gbp), sum(service_charges_gbp), sum(discounts_gbp), sum(cancellations_gbp),
+                   sum(net_sales_gbp), sum(excluded_adjustments_gbp), sum(net_sales_after_bad_debt_gbp),
+                   sum(sale_invoices), round(sum(net_sales_exact), 2),
+                   -sum(cancellations_gbp) / nullif(sum(product_sales_gbp), 0),
+                   sum(fees_gbp), sum(gift_vouchers_gbp), sum(unclassified_gbp)
             FROM main_marts.mart_sales_monthly""")
         customers = one("SELECT count(*), count(*) FILTER (WHERE has_moved_country), "
                         "count(*) FILTER (WHERE is_inferred) FROM main_marts.mart_customer_summary")
@@ -107,12 +108,19 @@ def build_report(
             "SELECT year_month FROM main_marts.mart_sales_monthly "
             "WHERE sale_invoices = 0 AND cancellation_invoices = 0 ORDER BY 1")]
         products = many("""
-            SELECT stock_code, description, sum(sold_quantity), sum(cancelled_quantity), sum(net_sales_gbp)
-            FROM main_marts.mart_product_monthly WHERE product_category = 'product'
+            SELECT m.stock_code, m.description, sum(m.sold_quantity), sum(m.cancelled_quantity), sum(m.net_sales_gbp)
+            FROM main_marts.mart_product_monthly m JOIN main_warehouse.dim_product p USING (product_key)
+            WHERE p.line_type = 'product'
             GROUP BY ALL ORDER BY 5 DESC, 1 LIMIT 5""")
-        service_lines = many("""
-            SELECT stock_code, description, sum(gross_sales_gbp) FROM main_marts.mart_product_monthly
-            WHERE product_category <> 'product' AND gross_sales_gbp <> 0 GROUP BY ALL ORDER BY 3 DESC""")
+        # Every non-product code, with its line type: nothing is hidden.
+        other_lines = many("""
+            SELECT p.stock_code, p.description, p.line_type, sum(f.line_amount)
+            FROM main_warehouse.fct_sales_lines f JOIN main_warehouse.dim_product p USING (product_key)
+            WHERE p.line_type <> 'product' GROUP BY ALL HAVING sum(f.line_amount) <> 0
+            ORDER BY abs(sum(f.line_amount)) DESC, 1""")
+        unclassified = many("""
+            SELECT stock_code, description, lines, amount_exact FROM main_warehouse.unclassified_stock_codes
+            ORDER BY abs(amount_exact) DESC, stock_code""")
         top_customers = many("""
             SELECT customer_id, coalesce(current_country, 'unknown'), current_segment, sale_invoices, net_sales_gbp
             FROM main_marts.mart_customer_summary ORDER BY net_sales_gbp DESC, customer_id LIMIT 3""")
@@ -121,11 +129,11 @@ def build_report(
             GROUP BY 1 ORDER BY 2 DESC, 1""")
         rejected_lines = one("SELECT count(*) FROM main_staging.stg_rejected_lines")[0]
         no_customer = one("""
-            SELECT count(*), sum(product_sales_amount + service_charge_amount + cancellation_amount)
+            SELECT count(*), sum(product_sales_amount + service_charge_amount + discount_amount + cancellation_amount)
             FROM main_warehouse.fct_sales_lines WHERE customer_id IS NULL""")
         before_known = one("""
             SELECT count(*), count(DISTINCT f.customer_id),
-                   sum(f.product_sales_amount + f.service_charge_amount + f.cancellation_amount)
+                   sum(f.product_sales_amount + f.service_charge_amount + f.discount_amount + f.cancellation_amount)
             FROM main_warehouse.fct_sales_lines f JOIN main_warehouse.dim_customer c USING (customer_key)
             WHERE c.is_not_yet_known""")
         feed_rejects = one("SELECT count(*) FROM main_staging.stg_customer_changes WHERE len(reject_reasons) > 0")[0]
@@ -133,7 +141,8 @@ def build_report(
     finally:
         con.close()
 
-    product_sales, service, cancellations, net, excluded, after_bad_debt, invoices, net_exact, rate = totals
+    (product_sales, service, discounts, cancellations, net, excluded, after_bad_debt, invoices, net_exact, rate,
+     fees, vouchers, unclassified_total) = totals
     out: list[str] = ["# Retail sales report", ""]
     if not rec.ok:
         out += ["> **WARNING: reconciliation failed. Do not use these numbers.** "
@@ -148,12 +157,16 @@ def build_report(
         "",
         table(["Measure", "Value"], [
             ["Product sales (gross)", gbp(product_sales)],
-            ["+ Service charges (postage, manual lines)", gbp(service)],
-            ["+ Cancellations", gbp(cancellations)],
+            ["+ Service charges (postage, manual lines; net of refunds)", gbp(service)],
+            ["+ Discounts", gbp(discounts)],
+            ["+ Cancellations (products)", gbp(cancellations)],
             ["**= Net sales** (revenue measure)", f"**{gbp(net)}**"],
             ["+ Bad-debt write-offs (credit losses, shown separately)", gbp(excluded)],
             ["**= Net sales after bad debt** (management measure)", f"**{gbp(after_bad_debt)}**"],
-            ["Cancellation rate (of product sales value)", pct(rate)],
+            ["*Not in net sales:* marketplace and bank fees (costs)", gbp(fees)],
+            ["*Not in net sales:* gift vouchers (stored value)", gbp(vouchers)],
+            ["*Not in net sales:* unclassified codes (see data quality)", gbp(unclassified_total)],
+            ["Cancellation rate (product cancellations ÷ product sales)", pct(rate)],
             ["Sale invoices", f"{invoices:,}"],
             ["Customers (moved country / inferred)", f"{customers[0]} ({customers[1]} / {customers[2]})"],
         ], right={1}),
@@ -178,8 +191,9 @@ def build_report(
         table(["Code", "Description", "Units sold", "Units cancelled", "Net sales"],
               [[c, d, f"{s:,}", f"{x:,}", gbp(n)] for c, d, s, x, n in products], right={2, 3, 4}),
         "",
-        "Service lines are listed separately so a single manual entry can't top the product ranking: "
-        + ", ".join(f"{c} ({d}) {gbp(v)}" for c, d, v in service_lines) + ".",
+        "Lines that aren't products are listed separately, with their line type, so a manual entry or a fee "
+        "can't top the product ranking: "
+        + (", ".join(f"{c} ({d}, {t}) {gbp(v)}" for c, d, t, v in other_lines) or "none") + ".",
         "",
         "## Customers",
         "",
@@ -202,6 +216,9 @@ def build_report(
             ["Unresolved corrections", ", ".join(u["invoice_no"] for u in state.unresolved_corrections)
              if state and state.unresolved_corrections else "none"],
             ["Pending backfill", ", ".join(state.pending_backfill) if state and state.pending_backfill else "none"],
+            ["Unclassified stock codes (kept out of net sales)",
+             "; ".join(f"{c} ({d}) {n} line(s) {gbp(a)}" for c, d, n, a in unclassified)
+             + " — classify in dbt/seeds/stock_code_reference.csv" if unclassified else "none"],
         ]),
         "",
         "## Reconciliation",
@@ -213,12 +230,15 @@ def build_report(
               right={1, 2}),
         "",
         *[f"- {'✅' if c.ok else '❌'} {c.name}: {c.detail}" for c in rec.checks],
-        *[f"- ℹ️ {n}" for n in rec.notices],
+        *[f"- ℹ️ {n}" for n in rec.notices + rec.alerts],
         "",
         "## Definitions",
         "",
-        "- **Net sales** = product sales + service charges + cancellations. It keeps a sale even if its debt "
-        "is later written off: the write-off is a separate credit loss.",
+        "- **Net sales** = product sales + service charges (net of refunds) + discounts + product cancellations. "
+        "It keeps a sale even if its debt is later written off: the write-off is a separate credit loss.",
+        "- **Document type and line type** are separate: a C invoice makes a product line a cancellation and a "
+        "service line a refund, and leaves a fee a fee. Fees, gift vouchers and unclassified codes are outside "
+        "net sales (listed in the headline so nothing disappears).",
         "- **Net sales after bad debt** = net sales + bad-debt write-offs (negative). A management measure, "
         "derived from the same records, with the adjustment shown in the bridge above. Stock adjustments are "
         "in neither (inventory, zero value here).",

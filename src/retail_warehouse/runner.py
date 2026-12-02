@@ -8,9 +8,13 @@ Stages, in order (a failure skips the rest):
 
     ingest          every file in data/inbox/<source>/ → raw layer, then moved to _ingested/
     stage           accepted sales files not staged yet → Parquet
-    refresh_current incremental current layer (pending backfill → needs attention)
+    refresh_current current layer, rebuilt in FULL by default (ADR 0015); --incremental
+                    uses the watermark (pending backfill → needs attention)
     dbt_build       dbt build into a CANDIDATE database, in a separate process
-    reconcile       raw → … → candidate marts; any unexplained difference fails the run
+    reconcile       raw → … → candidate marts; any unexplained difference fails the run;
+                    unclassified stock codes → needs attention (fail above 1% of net sales)
+    restatement_check  candidate vs published, month by month: a PAST month whose totals
+                    changed is a notice (needs attention), with before and after
     schema_check    candidate vs published columns; breaking mart changes block publishing
     publish         atomic swap: candidate → data/warehouse/retail.duckdb (previous kept)
     report          reports/retail_report.md from the published warehouse
@@ -49,7 +53,8 @@ from retail_warehouse.report import write_report
 from retail_warehouse.stage import StagingError
 from retail_warehouse.staging_store import peak_rss_mb, stage_pending
 
-STAGES = ["ingest", "stage", "refresh_current", "dbt_build", "reconcile", "schema_check", "publish", "report"]
+STAGES = ["ingest", "stage", "refresh_current", "dbt_build", "reconcile", "restatement_check", "schema_check",
+          "publish", "report"]
 PUBLIC_SCHEMA = "main_marts"  # what people query: breaking changes here block publishing
 CHECKED_SCHEMAS = ("main_staging", "main_warehouse", "main_marts")
 
@@ -184,6 +189,7 @@ class Runner:
         max_attempts: int = 3,
         backoff_seconds: float = 1.0,
         allow_schema_change: bool = False,
+        refresh_mode: str = "full",
         lookback_days: int = 7,
         sleep: Callable[[float], None] = time.sleep,
     ):
@@ -193,6 +199,12 @@ class Runner:
         self.max_attempts = max_attempts
         self.backoff_seconds = backoff_seconds
         self.allow_schema_change = allow_schema_change
+        if refresh_mode not in {"full", "incremental"}:
+            raise ValueError(f"refresh_mode must be 'full' or 'incremental', not {refresh_mode!r}")
+        # Full by default (ADR 0015): at our sizes a rebuild costs half a
+        # second and needs no watermark; restatement_check replaces the
+        # pending-backfill notice as the signal that past months changed.
+        self.refresh_mode = refresh_mode
         self.lookback_days = lookback_days
         self.sleep = sleep
 
@@ -300,7 +312,8 @@ class Runner:
 
     def _stage_refresh_current(self, record: RunRecord) -> dict[str, Any]:
         result = refresh_current(
-            self.paths.staging, self.paths.current, self.paths.raw, lookback_days=self.lookback_days
+            self.paths.staging, self.paths.current, self.paths.raw,
+            mode=self.refresh_mode, lookback_days=self.lookback_days,
         )
         if result.pending_backfill:
             record.notices.append("pending backfill: " + ", ".join(result.pending_backfill)
@@ -356,12 +369,47 @@ class Runner:
         failed = [f"{c.name}: {c.detail}" for c in rec.checks if not c.ok]
         if failed:
             raise StageFailed("reconciliation failed: " + "; ".join(failed))
+        record.notices.extend(rec.alerts)
         steps = {s.name.strip(): s for s in rec.steps}
         return {
             "checks_passed": len(rec.checks),
             "fact_rows": steps["= warehouse fact"].rows,
             "net_sales": str(steps["= mart net sales"].amount),
         }
+
+    def _stage_restatement_check(self, record: RunRecord) -> dict[str, Any]:
+        """Which PAST months would this publish change? (ADR 0015)
+
+        A full rebuild restates history silently: a correction to last
+        December changes December's published figures. Compare each month's
+        exact totals in the candidate with the published build; a change in
+        any month before the published build's latest month is a notice, with
+        before and after. The latest month itself is still filling up.
+        """
+        if not _readable(self.paths.warehouse):
+            return {"compared": False}
+        published = _monthly_totals(self.paths.warehouse)
+        if published is None:
+            return {"compared": False}
+        candidate = _monthly_totals(self.paths.candidate(record.run_id)) or {}
+        latest = max(published, default=None)
+        restated = []
+        for month in sorted(set(published) | set(candidate)):
+            if latest is None or month >= latest:
+                continue
+            before, after = published.get(month), candidate.get(month)
+            if before != after:
+                restated.append({"month": month,
+                                 "net_sales_before": str(before[0]) if before else None,
+                                 "net_sales_after": str(after[0]) if after else None,
+                                 "all_lines_before": str(before[1]) if before else None,
+                                 "all_lines_after": str(after[1]) if after else None})
+        if restated:
+            record.notices.append("past months restated: " + "; ".join(
+                f"{r['month']} net sales £{r['net_sales_before']} → £{r['net_sales_after']}" for r in restated
+            ) + " (tell the report owners; see restatements.jsonl)")
+            _append_jsonl(self.paths.runs / "restatements.jsonl", {"run_id": record.run_id, "months": restated})
+        return {"months_compared": len(set(published) & set(candidate)), "restated": len(restated)}
 
     def _stage_schema_check(self, record: RunRecord) -> dict[str, Any]:
         new = _columns(self.paths.candidate(record.run_id))
@@ -430,6 +478,19 @@ def _columns(database: Path) -> dict[str, str]:
     return {f"{s}.{t}.{c}": dtype for s, t, c, dtype in rows}
 
 
+def _monthly_totals(database: Path) -> dict[str, tuple[Any, Any]] | None:
+    """year_month -> (net_sales_exact, all_lines_exact); None if the mart isn't there."""
+    con = duckdb.connect(str(database), read_only=True)
+    try:
+        return {m: (n, a) for m, n, a in con.execute(
+            "SELECT year_month, net_sales_exact, all_lines_exact FROM main_marts.mart_sales_monthly"
+        ).fetchall()}
+    except duckdb.Error:
+        return None
+    finally:
+        con.close()
+
+
 def _readable(database: Path) -> bool:
     if not database.exists():
         return False
@@ -475,13 +536,13 @@ def diff_columns(old: dict[str, str], new: dict[str, str]) -> dict[str, list[str
 
 def format_run(record: dict[str, Any]) -> str:
     lines = [f"run {record['run_id']}: {record['status']} in {record.get('seconds') or 0:.1f}s", ""]
-    lines.append(f"{'stage':16} {'status':10} {'tries':>5} {'seconds':>8}  details")
+    lines.append(f"{'stage':18} {'status':10} {'tries':>5} {'seconds':>8}  details")
     for s in record["stages"]:
         details = ", ".join(f"{k}={v}" for k, v in s["metrics"].items() if k != "peak_rss_mb")
         if s["error"]:
             details = s["error"] + (f" | {details}" if details else "")
         seconds = "" if s["seconds"] is None else f"{s['seconds']:.2f}"
-        lines.append(f"{s['name']:16} {s['status']:10} {s['attempts'] or '':>5} {seconds:>8}  {details}")
+        lines.append(f"{s['name']:18} {s['status']:10} {s['attempts'] or '':>5} {seconds:>8}  {details}")
     for notice in record["notices"]:
         lines.append(f"NOTE  {notice}")
     return "\n".join(lines)

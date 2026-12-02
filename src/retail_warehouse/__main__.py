@@ -246,7 +246,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     paths = _paths(args)
     runner = Runner(
         paths, max_attempts=args.max_attempts, allow_schema_change=args.allow_schema_change,
-        lookback_days=args.lookback_days,
+        refresh_mode="incremental" if args.incremental else "full", lookback_days=args.lookback_days,
     )
     try:
         record = runner.run()
@@ -499,7 +499,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--report-out", type=Path, default=REPORT_PATH)
     run.add_argument("--allow-schema-change", action="store_true", help="publish even if public mart columns are removed or retyped")
     run.add_argument("--max-attempts", type=int, default=3, help="per stage, for transient errors only")
-    run.add_argument("--lookback-days", type=int, default=DEFAULT_LOOKBACK_DAYS)
+    run.add_argument("--incremental", action="store_true",
+                     help="refresh the current layer from the watermark instead of rebuilding it (ADR 0015)")
+    run.add_argument("--lookback-days", type=int, default=DEFAULT_LOOKBACK_DAYS, help="with --incremental")
     run.set_defaults(handler=cmd_run)
 
     commands.add_parser(

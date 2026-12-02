@@ -1,0 +1,15 @@
+stock_code,match_type,line_type,reason
+POST,exact,service_charge,postage charged to the customer
+DOT,exact,service_charge,dotcom postage charged to the customer
+C2,exact,service_charge,carriage charged to the customer
+M,exact,service_charge,"manual line, treated as a charge to the customer (ADR 0010); review if the source documents it otherwise"
+D,exact,discount,discount given to the customer: reduces revenue
+B,exact,bad_debt,bad-debt adjustment: a credit loss shown in the bridge (ADR 0012)
+AMAZONFEE,exact,fee,"marketplace fee charged by Amazon: a cost, not revenue (Milestone 10 review)"
+BANK CHARGES,exact,fee,"bank charges: a cost, not revenue"
+CRUK,exact,fee,"CRUK commission: a cost, not revenue"
+PADS,exact,product,PADS TO MATCH ALL CUSHIONS: a product with an odd-shaped code
+DCGS0003,exact,product,BOXED GLASS ASHTRAY: a product with an odd-shaped code
+DCGS0070,exact,product,CAMOUFLAGE DOG COLLAR: a product with an odd-shaped code
+DCGS0076,exact,product,SUNJAR LED NIGHT NIGHT LIGHT: a product with an odd-shaped code
+GIFT_0001_,prefix,gift_voucher,"gift voucher: stored value (a liability when issued), revenue only when redeemed (Milestone 10 review)"

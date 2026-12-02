@@ -59,10 +59,25 @@ models:
         data_type: varchar
       - name: product_category
         data_type: varchar
+        description: the code's SHAPE, from Python staging (a quality flag, not the business classification)
         data_tests:
           - accepted_values:
               arguments:
                 values: [product, non_product, unrecognized]
+      - name: line_type
+        data_type: varchar
+        description: "what the code is (ADR 0015): reviewed reference, else standard product shape, else unclassified"
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [product, service_charge, discount, bad_debt, fee, gift_voucher, unclassified]
+      - name: classified_by
+        data_type: varchar
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [reference, standard_code, not_classified]
       - name: description_variants
         data_type: bigint
         description: how many different non-empty descriptions the code has been seen with
@@ -142,14 +157,17 @@ models:
           name: fct_sales_lines_measures_add_up_to_line_amount
           arguments:
             expression: >-
-              product_sales_amount + service_charge_amount + cancellation_amount
-              + adjustment_amount + stock_adjustment_amount = line_amount
+              product_sales_amount + service_charge_amount + discount_amount + cancellation_amount
+              + adjustment_amount + stock_adjustment_amount + fee_amount + gift_voucher_amount
+              + unclassified_amount = line_amount
       - expression_is_true:
           name: fct_sales_lines_amount_signs_follow_category
           arguments:
             expression: >-
-              product_sales_amount >= 0 and service_charge_amount >= 0
-              and cancellation_amount <= 0 and cancelled_quantity >= 0 and sold_quantity >= 0
+              product_sales_amount >= 0 and cancellation_amount <= 0
+              and cancelled_quantity >= 0 and sold_quantity >= 0
+              and (line_category <> 'service_charge' or service_charge_amount >= 0)
+              and (line_category <> 'service_refund' or service_charge_amount <= 0)
     columns:
       - name: sales_line_key
         data_type: varchar
@@ -190,13 +208,19 @@ models:
         data_tests: [not_null]
       - name: invoice_type
         data_type: varchar
+        description: the DOCUMENT type, from the invoice prefix (sale, cancellation, adjustment)
+      - name: line_type
+        data_type: varchar
+        description: the LINE type, from dim_product (what the stock code is)
       - name: line_category
         data_type: varchar
+        description: document type × line type (ADR 0015)
         data_tests:
           - not_null
           - accepted_values:
               arguments:
-                values: [product_sale, service_charge, cancellation, adjustment, stock_adjustment]
+                values: [product_sale, cancellation, service_charge, service_refund, discount, adjustment,
+                         stock_adjustment, fee, gift_voucher, unclassified]
       - name: invoice_ts_local
         data_type: timestamp
       - name: invoice_ts_utc
@@ -219,16 +243,36 @@ models:
         data_type: decimal(18,3)
       - name: service_charge_amount
         data_type: decimal(18,3)
+        description: service charges minus refunds of them
+      - name: discount_amount
+        data_type: decimal(18,3)
       - name: cancellation_amount
         data_type: decimal(18,3)
       - name: adjustment_amount
         data_type: decimal(18,3)
       - name: stock_adjustment_amount
         data_type: decimal(18,3)
+      - name: fee_amount
+        data_type: decimal(18,3)
+        description: marketplace and bank fees; a cost, NOT in net sales
+      - name: gift_voucher_amount
+        data_type: decimal(18,3)
+        description: gift vouchers sold or refunded; stored value, NOT in net sales
+      - name: unclassified_amount
+        data_type: decimal(18,3)
+        description: lines whose code nobody has classified yet; NOT in net sales, listed in unclassified_stock_codes
       - name: has_customer
         data_type: boolean
       - name: flags
         data_type: varchar[]
+
+  - name: unclassified_stock_codes
+    description: >
+      Exception output: one row per stock code with unclassified lines, for
+      review. Empty when every code is classified (ADR 0015).
+    columns:
+      - name: stock_code
+        data_tests: [unique, not_null]
 
 unit_tests:
   - name: dim_product_picks_the_description_used_on_real_sales
@@ -238,6 +282,9 @@ unit_tests:
       tie goes to the most recently used description.
     model: dim_product
     given:
+      - input: ref('stock_code_reference')
+        rows:
+          - {stock_code: POST, match_type: exact, line_type: service_charge, reason: not in this test}
       - input: ref('stg_sales_lines')
         rows:
           - {stock_code: "90007", product_category: product, description: GLASS STAR CANDLE, invoice_type: sale, quantity: 6, unit_price: 0.85, invoice_ts_local: "2010-12-01 09:00:00", invoice_date_local: "2010-12-01"}
@@ -250,6 +297,34 @@ unit_tests:
       rows:
         - {stock_code: "90007", description: GLASS STAR CANDLE, description_variants: 2, first_seen_date: "2010-12-01", last_seen_date: "2010-12-03", line_count: 3}
         - {stock_code: "90001", description: RED HEART LANTERN, description_variants: 2, first_seen_date: "2010-12-04", last_seen_date: "2010-12-06", line_count: 3}
+
+  - name: dim_product_classifies_codes_by_reference_then_shape
+    description: >
+      The reviewed reference wins (exact beats prefix, a longer prefix beats a
+      shorter one); otherwise the standard shape means product; anything else
+      is unclassified, never guessed.
+    model: dim_product
+    given:
+      - input: ref('stock_code_reference')
+        rows:
+          - {stock_code: AMAZONFEE, match_type: exact, line_type: fee, reason: r}
+          - {stock_code: GIFT_, match_type: prefix, line_type: fee, reason: r}
+          - {stock_code: GIFT_0001_, match_type: prefix, line_type: gift_voucher, reason: r}
+          - {stock_code: "90002", match_type: exact, line_type: service_charge, reason: r}
+      - input: ref('stg_sales_lines')
+        rows:
+          - {stock_code: "85123A", product_category: product, description: LANTERN, invoice_type: sale, quantity: 1, unit_price: 2.55, invoice_ts_local: "2010-12-01 09:00:00", invoice_date_local: "2010-12-01"}
+          - {stock_code: AMAZONFEE, product_category: non_product, description: AMAZON FEE, invoice_type: cancellation, quantity: -1, unit_price: 100, invoice_ts_local: "2010-12-01 09:00:00", invoice_date_local: "2010-12-01"}
+          - {stock_code: GIFT_0001_50, product_category: unrecognized, description: VOUCHER, invoice_type: sale, quantity: 1, unit_price: 42.55, invoice_ts_local: "2010-12-01 09:00:00", invoice_date_local: "2010-12-01"}
+          - {stock_code: "90002", product_category: product, description: ODD, invoice_type: sale, quantity: 1, unit_price: 1, invoice_ts_local: "2010-12-01 09:00:00", invoice_date_local: "2010-12-01"}
+          - {stock_code: S, product_category: unrecognized, description: SAMPLES, invoice_type: cancellation, quantity: -1, unit_price: 30, invoice_ts_local: "2010-12-01 09:00:00", invoice_date_local: "2010-12-01"}
+    expect:
+      rows:
+        - {stock_code: "85123A", line_type: product, classified_by: standard_code}
+        - {stock_code: AMAZONFEE, line_type: fee, classified_by: reference}
+        - {stock_code: GIFT_0001_50, line_type: gift_voucher, classified_by: reference}
+        - {stock_code: "90002", line_type: service_charge, classified_by: reference}
+        - {stock_code: S, line_type: unclassified, classified_by: not_classified}
 
   - name: dim_customer_builds_history_from_messy_events
     description: >

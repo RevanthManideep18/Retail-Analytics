@@ -52,6 +52,9 @@ class Reconciliation:
     steps: list[Step] = field(default_factory=list)
     checks: list[Check] = field(default_factory=list)
     notices: list[str] = field(default_factory=list)  # true but worth knowing (pending backfill...)
+    # found ONLY by reconciliation and needing someone's action; the runner
+    # turns these into run notices (needs attention)
+    alerts: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -59,6 +62,9 @@ class Reconciliation:
 
     def check(self, name: str, ok: bool, detail: str) -> None:
         self.checks.append(Check(name, ok, detail))
+
+
+UNCLASSIFIED_MATERIALITY = Decimal("0.01")  # unclassified lines above 1% of net sales fail the run (ADR 0015)
 
 
 def reconcile(raw_root: Path, staging_root: Path, current_root: Path, warehouse_path: Path) -> Reconciliation:
@@ -199,15 +205,22 @@ def reconcile(raw_root: Path, staging_root: Path, current_root: Path, warehouse_
         wh.execute("SET TimeZone = 'UTC'")
         fact_rows, fact_amount, fact_net = wh.execute(
             "SELECT count(*), coalesce(sum(line_amount), 0), "
-            "coalesce(sum(product_sales_amount + service_charge_amount + cancellation_amount), 0) "
+            "coalesce(sum(product_sales_amount + service_charge_amount + discount_amount + cancellation_amount), 0) "
             "FROM main_warehouse.fct_sales_lines"
         ).fetchone()
         mart_all, mart_net = wh.execute(
             "SELECT sum(all_lines_exact), sum(net_sales_exact) FROM main_marts.mart_sales_monthly"
         ).fetchone()
         excluded = wh.execute(
-            "SELECT coalesce(sum(adjustment_amount + stock_adjustment_amount), 0) FROM main_warehouse.fct_sales_lines"
+            "SELECT coalesce(sum(adjustment_amount + stock_adjustment_amount + fee_amount + gift_voucher_amount "
+            "+ unclassified_amount), 0) FROM main_warehouse.fct_sales_lines"
         ).fetchone()[0]
+        unclassified_lines, unclassified_amount, unclassified_codes = wh.execute(
+            "SELECT count(*), coalesce(sum(unclassified_amount), 0), "
+            "string_agg(DISTINCT p.stock_code, ', ' ORDER BY p.stock_code) "
+            "FROM main_warehouse.fct_sales_lines f JOIN main_warehouse.dim_product p USING (product_key) "
+            "WHERE f.line_category = 'unclassified'"
+        ).fetchone()
     finally:
         wh.close()
     rec.steps.append(Step("= warehouse fact", fact_rows, fact_amount, "fct_sales_lines"))
@@ -218,7 +231,8 @@ def reconcile(raw_root: Path, staging_root: Path, current_root: Path, warehouse_
              "the warehouse is stale (run `dbt build`)",
     )
     rec.steps.append(Step("= mart, all lines", None, mart_all, "mart_sales_monthly.all_lines_exact"))
-    rec.steps.append(Step("  − excluded from net sales", None, excluded, "bad-debt and stock adjustments"))
+    rec.steps.append(Step("  − excluded from net sales", None, excluded,
+                          "bad debt, stock adjustments, fees, gift vouchers, unclassified"))
     rec.steps.append(Step("= mart net sales", None, mart_net, "product sales + service charges + cancellations"))
     rec.check(
         "marts = fact (exact totals)",
@@ -226,6 +240,21 @@ def reconcile(raw_root: Path, staging_root: Path, current_root: Path, warehouse_
         "net sales and all-lines totals agree" if mart_all == fact_amount and mart_net == fact_net
         else f"mart all {mart_all} / net {mart_net} vs fact {fact_amount} / {fact_net}",
     )
+    # Unclassified codes are kept OUT of net sales, so a small amount leaves
+    # the headline right (needs attention); a material one means the headline
+    # itself can't be trusted (fail). ADR 0015.
+    limit = abs(mart_net or 0) * UNCLASSIFIED_MATERIALITY
+    rec.check(
+        "unclassified lines within materiality (1% of net sales)", abs(unclassified_amount) <= limit,
+        "none" if not unclassified_lines
+        else f"{unclassified_lines} line(s), £{unclassified_amount} ({unclassified_codes}); limit £{limit:.2f}"
+             + ("" if abs(unclassified_amount) <= limit else ": classify them in dbt/seeds/stock_code_reference.csv"),
+    )
+    if unclassified_lines:
+        rec.alerts.append(
+            f"unclassified stock codes: {unclassified_codes} ({unclassified_lines} line(s), £{unclassified_amount}, "
+            "kept out of net sales; see unclassified_stock_codes)"
+        )
     return rec
 
 
@@ -235,6 +264,7 @@ def as_dict(rec: Reconciliation) -> dict[str, Any]:
         "steps": [s.__dict__ for s in rec.steps],
         "checks": [c.__dict__ for c in rec.checks],
         "notices": rec.notices,
+        "alerts": rec.alerts,
     }
 
 
@@ -247,6 +277,6 @@ def format_reconciliation(rec: Reconciliation) -> str:
     lines.append("")
     for c in rec.checks:
         lines.append(f"{'PASS' if c.ok else 'FAIL'}  {c.name}: {c.detail}")
-    for n in rec.notices:
+    for n in rec.notices + rec.alerts:
         lines.append(f"NOTE  {n}")
     return "\n".join(lines)

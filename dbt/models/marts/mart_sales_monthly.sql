@@ -24,9 +24,13 @@ totals as (
         count(*) filter (where customer_id is null) as lines_without_customer,
         sum(product_sales_amount) as product_sales,
         sum(service_charge_amount) as service_charges,
+        sum(discount_amount) as discounts,
         sum(cancellation_amount) as cancellations,
         sum({{ net_sales() }}) as net_sales,
         sum(adjustment_amount) as adjustments,
+        sum(fee_amount) as fees,
+        sum(gift_voucher_amount) as gift_vouchers,
+        sum(unclassified_amount) as unclassified,
         sum({{ net_sales_after_bad_debt() }}) as net_after_bad_debt,
         sum(line_amount) as all_lines
     from f
@@ -43,11 +47,16 @@ select
     coalesce(t.lines_without_customer, 0) as lines_without_customer,
     {{ gbp('coalesce(t.product_sales, 0)') }} as product_sales_gbp,
     {{ gbp('coalesce(t.service_charges, 0)') }} as service_charges_gbp,
+    {{ gbp('coalesce(t.discounts, 0)') }} as discounts_gbp,
     {{ gbp('coalesce(t.cancellations, 0)') }} as cancellations_gbp,
     {{ gbp('coalesce(t.net_sales, 0)') }} as net_sales_gbp,
     {{ gbp('coalesce(t.adjustments, 0)') }} as excluded_adjustments_gbp,
     {{ gbp('coalesce(t.net_after_bad_debt, 0)') }} as net_sales_after_bad_debt_gbp,
-    -- share of product sales value that was cancelled (NULL when nothing sold)
+    -- outside net sales altogether (ADR 0015), shown so nothing disappears
+    {{ gbp('coalesce(t.fees, 0)') }} as fees_gbp,
+    {{ gbp('coalesce(t.gift_vouchers, 0)') }} as gift_vouchers_gbp,
+    {{ gbp('coalesce(t.unclassified, 0)') }} as unclassified_gbp,
+    -- share of product sales value that was cancelled: PRODUCT cancellations only (NULL when nothing sold)
     cast(round(-t.cancellations / nullif(t.product_sales, 0), 4) as decimal(9, 4)) as cancellation_rate,
     -- exact (unrounded) totals, for reconciliation only
     cast(coalesce(t.net_sales, 0) as decimal(18, 3)) as net_sales_exact,

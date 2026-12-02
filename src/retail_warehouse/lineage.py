@@ -65,15 +65,20 @@ NET_SALES_TRACE = [
                "stock code → product / non_product"),
     ColumnStep("current (Python)", "sales_line_staging", ("line_amount",),
                "only lines of each invoice's latest valid version"),
-    ColumnStep("dbt staging", "stg_sales_lines", ("line_amount", "invoice_type", "product_category"),
-               "typed view over current, contract enforced"),
+    ColumnStep("dbt staging", "stg_sales_lines", ("line_amount", "invoice_type", "stock_code"),
+               "typed view over current, contract enforced; invoice_type is the DOCUMENT type"),
+    ColumnStep("reference", "stock_code_reference", ("stock_code", "match_type", "line_type", "reason"),
+               "reviewed exceptions to the standard product code (seed, in git)"),
+    ColumnStep("warehouse", "dim_product", ("line_type", "classified_by"),
+               "the LINE type: reference first, else standard product shape, else unclassified"),
     ColumnStep("warehouse", "fct_sales_lines",
-               ("line_category", "product_sales_amount", "service_charge_amount", "cancellation_amount",
-                "adjustment_amount", "stock_adjustment_amount"),
-               "each line in exactly one category; its amount goes in that category's column, 0 in the others"),
+               ("line_type", "line_category", "product_sales_amount", "service_charge_amount", "discount_amount",
+                "cancellation_amount", "adjustment_amount", "stock_adjustment_amount", "fee_amount",
+                "gift_voucher_amount", "unclassified_amount"),
+               "category = document type × line type; each line's amount in exactly one column, 0 in the others"),
     ColumnStep("mart", "mart_sales_monthly", ("net_sales_exact", "net_sales_gbp"),
-               "net_sales() macro: product sales + service charges + cancellations (bad debt excluded); "
-               "summed exactly, rounded to pence once"),
+               "net_sales() macro: product sales + service charges + discounts + product cancellations "
+               "(bad debt, fees, gift vouchers, unclassified excluded); summed exactly, rounded to pence once"),
     ColumnStep("report", "reports/retail_report.md", ("net_sales_gbp",),
                "headline and monthly table; reconciliation re-checks it against the fact"),
 ]
@@ -102,7 +107,12 @@ def build_graph(manifest: dict[str, Any], reads: dict[str, set[str]]) -> dict[st
         if n["resource_type"] == "model" and n["package_name"] == "retail_warehouse"
     }
     sources = {f"{s['source_name']}.{s['name']}": s for s in manifest["sources"].values()}
+    seeds = {
+        n["name"]: n for n in manifest["nodes"].values()
+        if n["resource_type"] == "seed" and n["package_name"] == "retail_warehouse"
+    }
     by_id = {n["unique_id"]: n["name"] for n in models.values()}
+    by_id |= {n["unique_id"]: n["name"] for n in seeds.values()}
     by_id |= {s["unique_id"]: name for name, s in sources.items()}
     tests: dict[str, int] = {}
     for n in manifest["nodes"].values():
@@ -119,7 +129,8 @@ def build_graph(manifest: dict[str, Any], reads: dict[str, set[str]]) -> dict[st
     unknown = {t for tables in reads.values() for t in tables} - set(models)
     if unknown:
         raise ValueError(f"consumers read tables dbt doesn't build: {sorted(unknown)}")
-    return {"models": models, "sources": sources, "edges": sorted(set(edges)), "tests": tests, "reads": reads}
+    return {"models": models, "sources": sources, "seeds": seeds, "edges": sorted(set(edges)), "tests": tests,
+            "reads": reads}
 
 
 def check_trace(models: dict[str, Any], contracts: Path) -> list[str]:
@@ -136,6 +147,9 @@ def check_trace(models: dict[str, Any], contracts: Path) -> list[str]:
             known = staging_cols
         elif step.obj in models:
             known = set(models[step.obj]["columns"])
+        elif step.obj == "stock_code_reference":
+            seed = contracts.parent / "dbt" / "seeds" / "stock_code_reference.csv"
+            known = set(seed.read_text(encoding="utf-8").splitlines()[0].split(","))
         else:
             continue  # the report: checked by its own tests
         problems += [f"{step.obj}.{c}" for c in step.columns if c not in known]
@@ -166,6 +180,11 @@ def to_markdown(graph: dict[str, Any], when: str) -> str:
     for a, b, label in PYTHON_EDGES:
         lines.append(f"    {a} -->|{label}| {b}")
     lines.append('    subgraph dbt["dbt (one candidate database per run)"]')
+    if graph.get("seeds"):
+        lines.append('        subgraph main_reference["reference (seeds: reviewed decisions, in git)"]')
+        for name in sorted(graph["seeds"]):
+            lines.append(f'            {_id(name)}[("{name}")]')
+        lines.append("        end")
     for schema in ("main_staging", "main_warehouse", "main_marts"):
         lines.append(f'        subgraph {schema}["{layer_of[schema]}"]')
         for name, m in sorted(models.items()):
@@ -177,7 +196,7 @@ def to_markdown(graph: dict[str, Any], when: str) -> str:
     for producer, model in sorted({(SOURCE_PRODUCER.get(s, "raw"), m) for s, m in graph["edges"] if s in sources}):
         lines.append(f"    {producer} -.-> {_id(model)}")
     for a, b in graph["edges"]:
-        if a in models:
+        if a in models or a in graph.get("seeds", {}):
             lines.append(f"    {_id(a)} --> {_id(b)}")
     for consumer, tables in graph["reads"].items():
         cid = _id(consumer)

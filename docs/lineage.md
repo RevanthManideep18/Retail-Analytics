@@ -17,6 +17,9 @@ flowchart LR
     staging_sales -->|refresh-current| current_sales
     staging_rejected -->|refresh-current| current_sales
     subgraph dbt["dbt (one candidate database per run)"]
+        subgraph main_reference["reference (seeds: reviewed decisions, in git)"]
+            stock_code_reference[("stock_code_reference")]
+        end
         subgraph main_staging["dbt staging (views)"]
             stg_customer_changes["stg_customer_changes"]
             stg_rejected_lines["stg_rejected_lines"]
@@ -27,6 +30,7 @@ flowchart LR
             dim_date["dim_date"]
             dim_product["dim_product"]
             fct_sales_lines["fct_sales_lines"]
+            unclassified_stock_codes["unclassified_stock_codes"]
         end
         subgraph main_marts["marts (tables)"]
             mart_customer_summary["mart_customer_summary"]
@@ -46,23 +50,28 @@ flowchart LR
     dim_date --> mart_sales_monthly
     dim_product --> fct_sales_lines
     dim_product --> mart_product_monthly
+    dim_product --> unclassified_stock_codes
     fct_sales_lines --> mart_customer_summary
     fct_sales_lines --> mart_product_monthly
     fct_sales_lines --> mart_sales_daily
     fct_sales_lines --> mart_sales_monthly
+    fct_sales_lines --> unclassified_stock_codes
     stg_customer_changes --> dim_customer
     stg_sales_lines --> dim_customer
     stg_sales_lines --> dim_date
     stg_sales_lines --> dim_product
     stg_sales_lines --> fct_sales_lines
+    stock_code_reference --> dim_product
     report_py(["report.py"])
     dim_customer --> report_py
+    dim_product --> report_py
     fct_sales_lines --> report_py
     mart_customer_summary --> report_py
     mart_product_monthly --> report_py
     mart_sales_monthly --> report_py
     stg_customer_changes --> report_py
     stg_rejected_lines --> report_py
+    unclassified_stock_codes --> report_py
     sql_01_monthly_net_sales_sql(["sql/01_monthly_net_sales.sql"])
     mart_sales_monthly --> sql_01_monthly_net_sales_sql
     sql_02_cancellation_rate_by_month_sql(["sql/02_cancellation_rate_by_month.sql"])
@@ -99,8 +108,9 @@ Sources (read in place, nothing copied):
 | `stg_sales_lines` | dbt staging (views) | view | `current.sales_lines` | `dim_customer`, `dim_date`, `dim_product`, `fct_sales_lines` | 23 |
 | `dim_customer` | warehouse (tables) | table | `stg_customer_changes`, `stg_sales_lines` | `fct_sales_lines`, `mart_customer_summary`, `report.py`, `sql/04_net_sales_by_segment_as_was_vs_as_is.sql`, `sql/06_customers_who_moved.sql` | 12 |
 | `dim_date` | warehouse (tables) | table | `stg_sales_lines` | `fct_sales_lines`, `mart_product_monthly`, `mart_sales_daily`, `mart_sales_monthly` | 7 |
-| `dim_product` | warehouse (tables) | table | `stg_sales_lines` | `fct_sales_lines`, `mart_product_monthly` | 7 |
-| `fct_sales_lines` | warehouse (tables) | table | `dim_customer`, `dim_date`, `dim_product`, `stg_sales_lines` | `mart_customer_summary`, `mart_product_monthly`, `mart_sales_daily`, `mart_sales_monthly`, `report.py`, `sql/04_net_sales_by_segment_as_was_vs_as_is.sql` | 18 |
+| `dim_product` | warehouse (tables) | table | `stg_sales_lines`, `stock_code_reference` | `fct_sales_lines`, `mart_product_monthly`, `report.py`, `unclassified_stock_codes` | 11 |
+| `fct_sales_lines` | warehouse (tables) | table | `dim_customer`, `dim_date`, `dim_product`, `stg_sales_lines` | `mart_customer_summary`, `mart_product_monthly`, `mart_sales_daily`, `mart_sales_monthly`, `report.py`, `sql/04_net_sales_by_segment_as_was_vs_as_is.sql`, `unclassified_stock_codes` | 18 |
+| `unclassified_stock_codes` | warehouse (tables) | table | `dim_product`, `fct_sales_lines` | `report.py` | 3 |
 | `mart_customer_summary` | marts (tables) | table | `dim_customer`, `fct_sales_lines` | `report.py`, `sql/06_customers_who_moved.sql` | 3 |
 | `mart_product_monthly` | marts (tables) | table | `dim_date`, `dim_product`, `fct_sales_lines` | `report.py`, `sql/03_top_products_by_net_sales.sql` | 4 |
 | `mart_sales_daily` | marts (tables) | table | `dim_date`, `fct_sales_lines` | `sql/05_days_without_sales.sql`, `sql/07_weekday_vs_weekend.sql` | 3 |
@@ -115,11 +125,13 @@ Checked by `lineage`: every column named here exists in that contract or model.
 | raw file | `online_retail_raw` | `Quantity`, `UnitPrice`, `InvoiceNo`, `StockCode` | text, exactly as delivered |
 | staging (Python) | `sales_line_staging` | `quantity`, `unit_price`, `line_amount`, `invoice_type`, `product_category` | line_amount = quantity × unit_price as exact Decimal; C prefix → cancellation, A → adjustment; stock code → product / non_product |
 | current (Python) | `sales_line_staging` | `line_amount` | only lines of each invoice's latest valid version |
-| dbt staging | `stg_sales_lines` | `line_amount`, `invoice_type`, `product_category` | typed view over current, contract enforced |
-| warehouse | `fct_sales_lines` | `line_category`, `product_sales_amount`, `service_charge_amount`, `cancellation_amount`, `adjustment_amount`, `stock_adjustment_amount` | each line in exactly one category; its amount goes in that category's column, 0 in the others |
-| mart | `mart_sales_monthly` | `net_sales_exact`, `net_sales_gbp` | net_sales() macro: product sales + service charges + cancellations (bad debt excluded); summed exactly, rounded to pence once |
+| dbt staging | `stg_sales_lines` | `line_amount`, `invoice_type`, `stock_code` | typed view over current, contract enforced; invoice_type is the DOCUMENT type |
+| reference | `stock_code_reference` | `stock_code`, `match_type`, `line_type`, `reason` | reviewed exceptions to the standard product code (seed, in git) |
+| warehouse | `dim_product` | `line_type`, `classified_by` | the LINE type: reference first, else standard product shape, else unclassified |
+| warehouse | `fct_sales_lines` | `line_type`, `line_category`, `product_sales_amount`, `service_charge_amount`, `discount_amount`, `cancellation_amount`, `adjustment_amount`, `stock_adjustment_amount`, `fee_amount`, `gift_voucher_amount`, `unclassified_amount` | category = document type × line type; each line's amount in exactly one column, 0 in the others |
+| mart | `mart_sales_monthly` | `net_sales_exact`, `net_sales_gbp` | net_sales() macro: product sales + service charges + discounts + product cancellations (bad debt, fees, gift vouchers, unclassified excluded); summed exactly, rounded to pence once |
 | report | `reports/retail_report.md` | `net_sales_gbp` | headline and monthly table; reconciliation re-checks it against the fact |
 
 ## If this changes, what breaks?
 
-Everything downstream of a table in the graph above. For example, a change to `stg_sales_lines` reaches 16 models and consumers: `dim_customer`, `dim_date`, `dim_product`, `fct_sales_lines`, `mart_customer_summary`, `mart_product_monthly`, `mart_sales_daily`, `mart_sales_monthly`, `report.py`, `sql/01_monthly_net_sales.sql`, `sql/02_cancellation_rate_by_month.sql`, `sql/03_top_products_by_net_sales.sql`, `sql/04_net_sales_by_segment_as_was_vs_as_is.sql`, `sql/05_days_without_sales.sql`, `sql/06_customers_who_moved.sql`, `sql/07_weekday_vs_weekend.sql`.
+Everything downstream of a table in the graph above. For example, a change to `stg_sales_lines` reaches 17 models and consumers: `dim_customer`, `dim_date`, `dim_product`, `fct_sales_lines`, `mart_customer_summary`, `mart_product_monthly`, `mart_sales_daily`, `mart_sales_monthly`, `report.py`, `sql/01_monthly_net_sales.sql`, `sql/02_cancellation_rate_by_month.sql`, `sql/03_top_products_by_net_sales.sql`, `sql/04_net_sales_by_segment_as_was_vs_as_is.sql`, `sql/05_days_without_sales.sql`, `sql/06_customers_who_moved.sql`, `sql/07_weekday_vs_weekend.sql`, `unclassified_stock_codes`.

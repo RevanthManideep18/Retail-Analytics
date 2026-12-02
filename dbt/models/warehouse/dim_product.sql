@@ -10,6 +10,12 @@
 --      description on any line; otherwise NULL.
 -- The key is a hash of the stock code, so it stays the same when new
 -- products arrive (a row_number() key would shift).
+--
+-- line_type (ADR 0015): what kind of line the code is. Decided in order:
+--   1. the reviewed reference (seed stock_code_reference; exact match beats
+--      prefix, a longer prefix beats a shorter one),
+--   2. the standard product shape (5 digits + up to 2 letters) → product,
+--   3. otherwise 'unclassified': never guessed, kept out of net sales.
 with lines as (
     select
         stock_code,
@@ -52,6 +58,21 @@ products as (
         count(*) as line_count
     from lines
     group by stock_code
+),
+
+code_reference as (
+    select * from {{ ref('stock_code_reference') }}
+),
+
+classified as (
+    select
+        p.stock_code,
+        arg_max(r.line_type, case when r.match_type = 'exact' then 1000 else length(r.stock_code) end) as line_type
+    from products as p
+    join code_reference as r
+      on (r.match_type = 'exact' and p.stock_code = r.stock_code)
+      or (r.match_type = 'prefix' and starts_with(p.stock_code, r.stock_code))
+    group by p.stock_code
 )
 
 select
@@ -59,9 +80,20 @@ select
     p.stock_code,
     c.description,
     p.product_category,
+    case
+        when k.line_type is not null then k.line_type
+        when regexp_full_match(p.stock_code, '[0-9]{5}[A-Z]{0,2}') then 'product'
+        else 'unclassified'
+    end as line_type,
+    case
+        when k.line_type is not null then 'reference'
+        when regexp_full_match(p.stock_code, '[0-9]{5}[A-Z]{0,2}') then 'standard_code'
+        else 'not_classified'
+    end as classified_by,
     coalesce(c.description_variants, 0) as description_variants,
     p.first_seen_date,
     p.last_seen_date,
     p.line_count
 from products as p
 left join chosen as c using (stock_code)
+left join classified as k using (stock_code)

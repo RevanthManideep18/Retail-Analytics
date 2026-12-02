@@ -12,6 +12,7 @@ The warehouse (ADR 0010, 0011) is built for flexibility. People need fixed answe
 **1. One definition, written once.** `dbt/macros/money.sql` defines
 
 - `net_sales` = product sales + service charges + cancellations. **Not subtracted:** bad-debt write-offs (a separate credit loss, see below) and stock adjustments (inventory, zero value here).
+  - *Revised by ADR 0015:* product sales + service charges (net of refunds) + **discounts** + **product** cancellations. Also outside net sales: fees, gift vouchers, unclassified codes, each shown in the headline. Unclassified lines above 1% of net sales fail reconciliation.
 - `net_sales_after_bad_debt` = net sales + bad-debt write-offs (negative): a **named management measure**.
 - `gbp(x)` = `round(x, 2)` as `DECIMAL(18,2)`: totals rounded to pence once, half away from zero.
 

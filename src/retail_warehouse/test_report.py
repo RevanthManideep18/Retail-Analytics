@@ -47,7 +47,8 @@ KNOWN_GAPS = [
     "source left rows out (Milestone 8 review). Needs control totals from the source.",
     "**Real data.** Running the first 50,000 UCI rows is manual (`fetch-uci`, needs the network once); tests use "
     "synthetic fixtures and a handmade workbook. Real-data quirks are tested only as far as the fixtures imitate "
-    "them; the UCI run found that non-product C lines (AMAZONFEE) count as cancellations, which no fixture had.",
+    "them. The UCI run found non-product lines on C invoices (AMAZONFEE), which no fixture had; they now have "
+    "a crafted end-to-end test (ADR 0015), but the next real-data surprise will again come from real data.",
     "**Concurrency.** The lock is tested with a fake stale PID and a live lock in the same process, not two "
     "real processes racing; a reader holding the old file during publish is reasoned about, not tested.",
     "**Performance regressions.** `benchmark` measures but doesn't fail on a slowdown; there's no threshold.",

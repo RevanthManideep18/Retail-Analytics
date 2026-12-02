@@ -7,6 +7,7 @@ config-version: 2
 profile: retail_warehouse
 
 model-paths: ["models"]
+seed-paths: ["seeds"]
 test-paths: ["tests"]
 clean-targets: ["target"]
 
@@ -24,3 +25,7 @@ models:
     marts:
       +materialized: table
       +schema: marts
+
+seeds:
+  retail_warehouse:
+    +schema: reference

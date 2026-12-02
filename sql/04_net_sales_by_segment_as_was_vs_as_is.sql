@@ -3,7 +3,7 @@
 --   as_is:  the segment they have NOW (current dim_customer version)
 -- Both are correct: they answer different questions.
 WITH f AS (
-    SELECT *, product_sales_amount + service_charge_amount + cancellation_amount AS net_sales
+    SELECT *, product_sales_amount + service_charge_amount + discount_amount + cancellation_amount AS net_sales
     FROM main_warehouse.fct_sales_lines
 ),
 as_was AS (

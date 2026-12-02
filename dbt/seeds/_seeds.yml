@@ -1,0 +1,38 @@
+version: 2
+
+seeds:
+  - name: stock_code_reference
+    description: >
+      The EXCEPTIONS to the standard product code (5 digits + up to 2
+      letters): service codes, discounts, fees, gift vouchers, and products
+      with odd-shaped codes. Each row is a deliberate, reviewed decision with
+      its reason. A code that is neither standard nor listed here is
+      'unclassified': kept out of net sales and listed in
+      unclassified_stock_codes until someone adds it (ADR 0015).
+    config:
+      column_types:
+        stock_code: varchar
+        match_type: varchar
+        line_type: varchar
+        reason: varchar
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [stock_code, match_type]
+    columns:
+      - name: stock_code
+        description: the code, or for match_type 'prefix' the start of the code
+        data_tests: [not_null]
+      - name: match_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [exact, prefix]
+      - name: line_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [product, service_charge, discount, bad_debt, fee, gift_voucher]
+      - name: reason
+        description: why; a classification without a reason can't be reviewed
+        data_tests: [not_null]

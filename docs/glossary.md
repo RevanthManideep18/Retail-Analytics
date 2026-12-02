@@ -90,7 +90,7 @@ Terms are added when a milestone first uses them.
 | **Out-of-order event** | An event that arrives after events with later timestamps. Rebuilding from full history puts it in place. | M7 |
 | **Mart** | A table built to answer one recurring question, with business definitions applied. | M8 |
 | **Macro (dbt)** | A reusable piece of SQL. Used here so "net sales" is defined in exactly one place. | M8 |
-| **Net sales** | Product sales + service charges + cancellations. Keeps a sale even if its debt is later written off. | M8 |
+| **Net sales** | Product sales + service charges (net of refunds) + discounts + product cancellations. Keeps a sale even if its debt is later written off; fees, gift vouchers and unclassified codes are outside it (ADR 0015). | M8, M10 |
 | **Net sales after bad debt** | Net sales + bad-debt write-offs (negative): a named management measure, shown with its bridge. | M8 |
 | **Cancellation rate** | Cancelled value ÷ product sales value. NULL when nothing was sold (0/0 isn't 0%). | M8 |
 | **Stale build** | Derived tables that weren't rebuilt after their inputs changed. Caught by comparing fact to current. | M8 |
@@ -115,3 +115,8 @@ Terms are added when a milestone first uses them.
 | **Generated documentation** | Docs produced from the code itself, with a test that fails when they're out of date. | M10 |
 | **Empty-input case** | What happens when a source has no files or a step has no rows: easy to forget, because test data always has some. | M10 |
 | **Attribution** | Naming a dataset's creator and license wherever it's used; required by CC BY. | M10 |
+| **Document type vs line type** | What the invoice is (sale, cancellation, adjustment) vs what the line is (product, fee, voucher…). A cancellation document can carry a fee; only product lines on it are product cancellations. | M10 |
+| **Reference data (seed)** | A small, reviewed table kept in git and loaded by dbt: here, the exceptions to the standard stock code, each with a reason. | M10 |
+| **Unclassified** | A code nobody has decided about yet: kept out of the headline measure and listed for review, never guessed. | M10 |
+| **Materiality** | The size above which an error changes a decision. Here: unclassified lines above 1% of net sales fail the run. | M10 |
+| **Restatement** | A change to figures already published for a past period. Shown with before and after, not applied silently. | M10 |

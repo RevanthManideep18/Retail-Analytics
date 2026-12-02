@@ -222,6 +222,16 @@ Fixes found by the drills, the benchmark and the real data (ADR 0014):
 
 Operating guide: [runbook.md](runbook.md).
 
+After the Milestone 10 review (ADR 0015):
+
+```
+dim_product.line_type   reference seed (exceptions, with reasons) → standard product shape → unclassified
+fct line_category       document type (invoice prefix) × line type; fees, vouchers, unclassified outside net sales
+reconcile               unclassified lines: notice; above 1% of net sales: fail
+run                     current layer rebuilt in FULL by default (--incremental keeps the watermark)
+restatement_check       past months whose totals changed → notice with before/after, restatements.jsonl
+```
+
 ## Future production extensions (not implemented)
 
 - Object storage with retention locks instead of local read-only files.

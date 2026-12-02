@@ -62,7 +62,7 @@ The CSV is written to a temp name and renamed, so the inbox never holds a half-w
 - **Real data, 50,000 rows (1 Dec 2010 – 9 Jan 2011):**
   - 0 rejected, 36% without a customer, 85 negative quantities without a C prefix, 297 zero prices;
   - published in 5.2 s, every reconciliation check passing, net sales £840,620.50.
-- **Not fixed, a business decision (Milestone 10 review):** 8 `AMAZONFEE` lines on C invoices (−£86,126) are counted as *cancellations*. That's 75% of the cancellation value; product cancellations alone are −£22,373, so the cancellation rate shown (12.7%) would be about 2.5% for products. Codes like `DCGS0076` (a lamp) and `GIFT_0001_50` (gift vouchers) fall into "service charges". The synthetic data never had a non-product C line.
+- **Decided after review (ADR 0015):** 8 `AMAZONFEE` lines on C invoices (−£86,126) are counted as *cancellations*. That's 75% of the cancellation value; product cancellations alone are −£22,373, so the cancellation rate shown (12.7%) would be about 2.5% for products. Codes like `DCGS0076` (a lamp) and `GIFT_0001_50` (gift vouchers) fall into "service charges". The synthetic data never had a non-product C line.
 
 ## Consequences
 

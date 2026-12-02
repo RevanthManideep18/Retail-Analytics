@@ -3,8 +3,10 @@
 import hashlib
 import json
 import shutil
+from decimal import Decimal
 from pathlib import Path
 
+import duckdb
 import pytest
 
 from pipeline_helpers import CONTRACT_PATH, CONTRACTS, ROOT
@@ -76,7 +78,8 @@ def test_first_run_runs_every_stage_and_records_it(template):
     assert record["status"] == "succeeded"
     assert [(s["name"], s["status"]) for s in record["stages"]] == [
         (name, "succeeded") for name in
-        ["ingest", "stage", "refresh_current", "dbt_build", "reconcile", "schema_check", "publish", "report"]
+        ["ingest", "stage", "refresh_current", "dbt_build", "reconcile", "restatement_check", "schema_check",
+         "publish", "report"]
     ]
     metrics = {s["name"]: s["metrics"] for s in record["stages"]}
     assert metrics["ingest"]["accepted"] == 4  # 2 sales files + 2 customer-change files
@@ -88,16 +91,17 @@ def test_first_run_runs_every_stage_and_records_it(template):
     assert not list((paths.inbox / "online_retail_synthetic").glob("*.csv"))
     assert len(list((paths.inbox / "online_retail_synthetic" / "_ingested").glob("*.csv"))) == 2
     assert len((paths.runs / "runs.jsonl").read_text().splitlines()) == 1
-    assert len((paths.runs / "metrics.jsonl").read_text().splitlines()) == 8
+    assert len((paths.runs / "metrics.jsonl").read_text().splitlines()) == 9
 
 
 def test_a_known_pending_backfill_publishes_but_needs_attention(base):
+    # Incremental mode (an option since ADR 0015): the watermark can't see December.
     paths = make_paths(base)
     drop(base, "online_retail_synthetic", fixtures.delivery_filename("01"))
-    assert runner(base).run().status == "succeeded"
+    assert runner(base, refresh_mode="incremental").run().status == "succeeded"
     drop(base, "online_retail_synthetic", fixtures.delivery_filename("02"))
     before = sha(paths.warehouse)
-    record = runner(base).run()
+    record = runner(base, refresh_mode="incremental").run()
     assert record.status == "needs_attention" and record.exit_code == 3
     assert any("pending backfill: 2010-12, 2011-01" in n for n in record.notices)
     assert sha(paths.warehouse) != before  # the new data WAS published
@@ -132,7 +136,7 @@ def test_permanent_errors_are_not_retried_and_nothing_is_published(base, monkeyp
     record = runner(base).run()
     assert record.status == "failed" and record.exit_code == 1
     assert stage(record, "refresh_current").attempts == 1
-    assert [s.status for s in record.stages[3:]] == ["skipped"] * 5
+    assert [s.status for s in record.stages[3:]] == ["skipped"] * 6
     assert (sha(paths.warehouse), sha(paths.report)) == before
 
 
@@ -256,3 +260,78 @@ def test_relative_paths_still_put_dbt_results_in_the_run_folder(tmp_path, monkey
     record = Runner(relative, backoff_seconds=0, sleep=lambda _: None).run()
     assert stage(record, "dbt_build").metrics.get("dbt_pass", 0) > 0  # run_results.json was found
     assert (tmp_path / "runs" / record.run_id / "dbt_target" / "run_results.json").exists()
+
+
+def test_full_rebuild_applies_late_corrections_and_names_the_restated_months(base):
+    # The default since ADR 0015: no pending backfill, the December
+    # correction is applied at once, and the change to past months is a
+    # notice with before and after instead of a silent restatement.
+    paths = make_paths(base)
+    drop(base, "online_retail_synthetic", fixtures.delivery_filename("01"))
+    first = runner(base).run()
+    assert first.status == "succeeded", first.notices  # 28 Oct is in the latest published month: not a restatement
+    drop(base, "online_retail_synthetic", fixtures.delivery_filename("02"))
+    record = runner(base).run()
+    assert record.status == "needs_attention"
+    [notice] = record.notices
+    assert notice.startswith("past months restated: 2010-12 net sales £") and "2011-01" in notice
+    assert stage(record, "refresh_current").metrics["mode"] == "full"
+    assert stage(record, "reconcile").metrics["net_sales"] == "12574.905"  # same as incremental + backfill
+    logged = [json.loads(line) for line in (paths.runs / "restatements.jsonl").read_text().splitlines()]
+    assert [m["month"] for m in logged[-1]["months"]] == ["2010-12", "2011-01"]
+
+
+def _csv(rows: list[str]) -> bytes:
+    return (",".join(fixtures.HEADER) + "\n" + "\n".join(rows) + "\n").encode()
+
+
+def test_document_type_and_line_type_classify_each_line(base):
+    # Milestone 10 review: the C prefix says what the DOCUMENT is; the stock
+    # code says what the LINE is. Only product lines on C invoices are
+    # cancellations; fees, vouchers and unknown codes stay out of net sales.
+    paths = make_paths(base)
+    drop(base, "online_retail_synthetic", "mixed_lines.csv", _csv([
+        "C950101,AMAZONFEE,AMAZON FEE,-1,2011-11-03 10:00:00,500.00,,United Kingdom",
+        "C950102,POST,POSTAGE,-1,2011-11-03 10:05:00,18.00,90001,United Kingdom",
+        "950103,GIFT_0001_50,GIFT VOUCHER 50,1,2011-11-03 10:10:00,42.55,90001,United Kingdom",
+        "950103,90001,SYNTHETIC RED HEART LANTERN,2,2011-11-03 10:10:00,2.55,90001,United Kingdom",
+        "C950104,D,Discount,-1,2011-11-03 10:15:00,5.00,90001,United Kingdom",
+        "C950105,S,SAMPLES,-1,2011-11-03 10:20:00,30.00,,United Kingdom",
+    ]))
+    record = runner(base).run()
+    assert record.status == "needs_attention"
+    assert record.notices == [
+        "unclassified stock codes: S (1 line(s), £-30.000, kept out of net sales; see unclassified_stock_codes)"
+    ]
+    con = duckdb.connect(str(paths.warehouse), read_only=True)
+    try:
+        categories = dict(con.execute(
+            "SELECT invoice_no, list(line_category ORDER BY line_category) FROM main_warehouse.fct_sales_lines "
+            "WHERE invoice_no LIKE '%9501%' GROUP BY 1").fetchall())
+        november = con.execute(
+            "SELECT product_sales_gbp, service_charges_gbp, discounts_gbp, cancellations_gbp, net_sales_gbp, "
+            "fees_gbp, gift_vouchers_gbp, unclassified_gbp FROM main_marts.mart_sales_monthly "
+            "WHERE year_month = '2011-11'").fetchone()
+        exceptions = con.execute("SELECT stock_code, lines FROM main_warehouse.unclassified_stock_codes").fetchall()
+    finally:
+        con.close()
+    assert categories == {
+        "C950101": ["fee"], "C950102": ["service_refund"], "950103": ["gift_voucher", "product_sale"],
+        "C950104": ["discount"], "C950105": ["unclassified"],
+    }
+    D = Decimal
+    assert november == (D("5.10"), D("-18.00"), D("-5.00"), D("0.00"), D("-17.90"),
+                        D("-500.00"), D("42.55"), D("-30.00"))
+    assert exceptions == [("S", 1)]
+
+
+def test_material_unclassified_lines_block_publishing(base):
+    paths = make_paths(base)
+    before = sha(paths.warehouse)
+    drop(base, "online_retail_synthetic", "mystery.csv", _csv([
+        "950201,XYZ,MYSTERY ITEM,1,2011-11-03 11:00:00,500.00,90001,United Kingdom",
+    ]))
+    record = runner(base).run()
+    assert record.status == "failed" and stage(record, "reconcile").status == "failed"
+    assert "unclassified lines within materiality" in stage(record, "reconcile").error
+    assert sha(paths.warehouse) == before  # £500 unknown vs £125 limit: the headline can't be trusted

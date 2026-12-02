@@ -34,6 +34,8 @@ Reports ask questions like "product sales per month", "cancellations per product
 | `service_charge` | non-product code (POST, M, …) | `service_charge_amount` | ≥ 0 |
 | `product_sale` | everything else | `product_sales_amount`, `sold_quantity` | ≥ 0 |
 
+> **Revised by ADR 0015 (Milestone 10 review):** a `C` invoice made *every* line a cancellation, so on real data Amazon fees were 75% of "cancellations". The category is now **document type × line type**: the line type comes from `dim_product` (a reviewed reference of exceptions, else the standard product shape, else `unclassified`). Only product lines on C invoices are cancellations; service lines become `service_refund`; fees, gift vouchers and unclassified codes get their own categories and columns, outside net sales.
+
 - Each line's amount goes into **exactly one** measure, so the five always add up to `line_amount` (tested on every row).
 - **Cancellations count on the date they happened**, as negative amounts. The source has no link from a cancellation to the sale it cancels, so they can't be moved back to the sale's date. Matching them by customer, product and quantity would be a guess; it isn't done.
 - **Rounding:** amounts stay exact `DECIMAL(18,3)` in the fact. Reports round **totals** to pence once, at the end. Measured: 1,000 lines of 3 × £1.255 give £3,765.00 rounded once, £3,770.00 rounded per line.

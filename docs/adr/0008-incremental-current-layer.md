@@ -56,6 +56,7 @@ Month files are written first (temp file + atomic rename), the state last. If a 
 ## Consequences
 
 - Measured on 2026-12-01 (fixture scale, 182 rows): each refresh took 0.03–0.05 s and peaked around 85–90 MiB.
+  - *Since ADR 0015 the runner rebuilds in full by default* (the saving didn't pay for the complexity); this incremental mode stays available with `run --incremental` and `refresh-current`.
   - At scale (Milestone 10, [benchmark](../benchmark.md)): with 500,000 rows of history, an incremental refresh took 0.19 s against 0.72 s for a full rebuild, with identical results.
 - Every refresh reads all staged *keys* (invoice number + file) to decide ownership. That's cheap at 50,000 rows; at much larger scale ownership would be stored and updated incrementally too.
 - Same-pipeline output is byte-identical. Two separate pipelines differ only in `ingestion_id` (it contains the ingestion time).

@@ -183,16 +183,19 @@ def d4_crashed_run(sb: Sandbox, baseline: Decimal):
 
 
 def d5_lost_partition(sb: Sandbox, baseline: Decimal):
+    # Since ADR 0015 the default run rebuilds the current layer from staging,
+    # so a lost partition is simply recreated. Detection matters in
+    # incremental mode, which trusts what is on disk: reconcile must catch it.
     before = sb.fingerprint()
     shutil.rmtree(sb.paths.current / "sales_lines" / "invoice_month=2010-12")
-    first = sb.run()
+    first = sb.run(refresh_mode="incremental")
     detected = (_failed_stage(first) == "reconcile" and "missing from current for no recorded reason" in _error(first)
                 and sb.fingerprint() == before)
-    refresh_current(sb.paths.staging, sb.paths.current, sb.paths.raw, mode="full")
-    ok, outcome = _healthy(sb, sb.run(), baseline)
+    ok, outcome = _healthy(sb, sb.run(), baseline)  # the default full rebuild recreates it
     return ("data/current/sales_lines/invoice_month=2010-12 deleted", detected,
-            "run fails at reconcile: rows missing from current for no recorded reason; published warehouse untouched",
-            "refresh-current --full, then run", ok, outcome)
+            "incremental run fails at reconcile: rows missing from current for no recorded reason; "
+            "published warehouse untouched",
+            "run (the default full rebuild recreates the partition from staging)", ok, outcome)
 
 
 def d6_corrupted_warehouse(sb: Sandbox, baseline: Decimal):

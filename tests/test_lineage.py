@@ -30,10 +30,11 @@ def test_every_model_and_consumer_appears(generated):
         assert f'["{model.stem}"]' in generated, model.stem
     for sql in (ROOT / "sql").glob("*.sql"):
         assert f"sql/{sql.name}" in generated
+    assert '[("stock_code_reference")]' in generated and "stock_code_reference --> dim_product" in generated
 
 
 def test_net_sales_trace_detects_a_renamed_column():
-    models = {"stg_sales_lines": {"columns": {"line_amount": {}, "invoice_type": {}, "product_category": {}}},
+    models = {"stg_sales_lines": {"columns": {"line_amount": {}, "invoice_type": {}, "stock_code": {}}},
               "fct_sales_lines": {"columns": {}}, "mart_sales_monthly": {"columns": {"net_sales_exact": {}}}}
     problems = check_trace(models, CONTRACTS)
     assert "mart_sales_monthly.net_sales_gbp" in problems
