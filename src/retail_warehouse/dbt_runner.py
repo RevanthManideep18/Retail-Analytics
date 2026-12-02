@@ -6,6 +6,10 @@ dbt reads its inputs from environment variables set here:
     RW_CURRENT_ROOT    data/current  (source: current.sales_lines)
     RW_STAGING_ROOT    data/staging  (source: staging.rejected_lines)
     RW_WAREHOUSE_PATH  data/warehouse/retail.duckdb  (where models are built)
+    RW_CUSTOMER_CHANGES_FILES  the stored customer-change CSVs (a glob), or a
+                       header-only file when none exist yet: DuckDB fails on a
+                       glob that matches nothing, and a pipeline without the
+                       feed (the real UCI data) must still build (ADR 0014)
 
 Passing them explicitly (instead of relative paths in YAML) means dbt works
 the same from any working directory, and tests can point it at temp folders.
@@ -19,12 +23,16 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DBT_PROJECT_DIR = PROJECT_ROOT / "dbt"
+EMPTY_CUSTOMER_CHANGES = DBT_PROJECT_DIR / "empty_inputs" / "customer_changes_header_only.csv"
 
 
 def dbt_environment(
     current_root: Path, staging_root: Path, warehouse_path: Path, raw_root: Path
 ) -> dict[str, str]:
+    changes = raw_root.resolve() / "customer_changes_synthetic"
+    has_changes = any(changes.glob("sha256-*/*.csv"))
     return {
+        "RW_CUSTOMER_CHANGES_FILES": str(changes / "sha256-*" / "*.csv") if has_changes else str(EMPTY_CUSTOMER_CHANGES),
         "RW_RAW_ROOT": str(raw_root.resolve()),
         "RW_CURRENT_ROOT": str(current_root.resolve()),
         "RW_STAGING_ROOT": str(staging_root.resolve()),

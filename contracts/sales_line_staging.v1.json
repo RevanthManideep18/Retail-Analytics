@@ -46,7 +46,8 @@
     "negative_price_not_adjustment": "negative price on a sale or cancellation",
     "cancellation_with_positive_quantity": "C invoice with quantity > 0",
     "invalid_customer_id": "customer id is present but not 5 digits",
-    "missing_country": "country is empty"
+    "missing_country": "country is empty",
+    "invoice_after_file_received": "invoice timestamp (UTC) is later than when the raw file was ingested: a sale can't be reported before it happens"
   },
   "flags": {
     "missing_customer": "no customer id (kept; reported as 'unknown customer')",

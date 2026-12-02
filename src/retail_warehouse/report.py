@@ -15,7 +15,9 @@ from pathlib import Path
 import duckdb
 
 from retail_warehouse.current import RefreshState
+from retail_warehouse.ingest import Manifest
 from retail_warehouse.reconcile import Reconciliation, reconcile
+from retail_warehouse.stage import SALES_RAW_CONTRACT
 
 
 PENNY = Decimal("0.01")
@@ -47,6 +49,28 @@ def table(headers: list[str], rows: list[list[str]], right: set[int] | None = No
              "|" + "|".join("---:" if i in right else "---" for i in range(len(headers))) + "|"]
     lines += ["| " + " | ".join(str(c) for c in row) + " |" for row in rows]
     return "\n".join(lines)
+
+
+def source_banner(raw_root: Path) -> str:
+    """Say where the sales rows came from, from the manifest (never assumed).
+
+    Found by running real UCI data in Milestone 10: the banner said
+    "Synthetic data" whatever the source. Real data needs its attribution
+    (CC BY 4.0 requires it); a mix of both must be impossible to miss.
+    """
+    sources: dict[str, dict] = {}
+    for r in Manifest(raw_root / "manifest.jsonl").records():
+        if r["status"] == "accepted" and r["contract"] == SALES_RAW_CONTRACT:
+            sources.setdefault(r["source_name"], r)
+    real = [r for r in sources.values() if not r["source_synthetic"]]
+    if not real:
+        return ("> **Synthetic data.** Every row is invented for testing (invoice numbers 900001+). "
+                "Not real business results.")
+    lines = [f"> **Source:** {r['source_attribution']} License: {r['source_license']}." for r in real]
+    if len(real) < len(sources):
+        lines.insert(0, "> **WARNING: synthetic and real rows are mixed in this warehouse.** "
+                        "Use separate data folders (see `fetch-uci`).")
+    return "\n>\n".join(lines)
 
 
 def build_report(
@@ -114,10 +138,8 @@ def build_report(
     if not rec.ok:
         out += ["> **WARNING: reconciliation failed. Do not use these numbers.** "
                 "See the reconciliation section.", ""]
+    out += [source_banner(raw_root), ""]
     out += [
-        "> **Synthetic data.** Every row is invented for testing (invoice numbers 900001+). "
-        "Not real business results.",
-        "",
         f"Sales from **{first_day}** to **{last_day}** (UK business dates). "
         f"Generated {datetime.now(UTC):%Y-%m-%d %H:%M} UTC."
         + (f" Incremental watermark: {state.watermark_date}." if state else ""),

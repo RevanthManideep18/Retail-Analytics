@@ -33,7 +33,7 @@ Everything runs locally and **sequentially** (one heavy stage at a time) to stay
 | 7 | SCD Type 2 customers from a synthetic change feed; historical joins; overlap tests | **implemented** |
 | 8 | Marts, reconciliation, SQL examples, compact report | **implemented** |
 | 9 | Runner: run IDs, retries, stage status, CLI, safe publish, metrics, schema-change log | **implemented** |
-| 10 | Incident injection and recovery runbook, incremental vs rebuild comparison, optional real data, lineage, test report | planned |
+| 10 | Incident injection and recovery runbook, incremental vs rebuild comparison, optional real data, lineage, test report | **implemented** |
 
 ## Implemented now (Milestone 1)
 
@@ -173,7 +173,7 @@ fct_sales_lines + dims ─► macros/money.sql (net_sales, gbp: one definition)
    ├─► mart_sales_monthly      one month (gross, cancellations, net, excluded, rate)
    ├─► mart_product_monthly    product × month
    └─► mart_customer_summary   one customer_id (current attributes)
-reconcile: raw − rejected = staged − superseded − withheld = current = fact → marts (exact)
+reconcile: raw − rejected = staged − (awaiting backfill, superseded, withheld) = current = fact → marts (exact)
 report:    reports/retail_report.md (marts + data quality + reconciliation + definitions)
 sql/:      7 runnable example queries, each tested
 ```
@@ -194,6 +194,33 @@ records: data/runs/<run_id>/run.json, runs.jsonl, metrics.jsonl, schema_changes.
 retries: transient errors only, 3 attempts, backoff 1 s, 2 s, 4 s
 exit:    0 succeeded · 3 needs attention (published) · 1 failed (nothing published)
 ```
+
+## Implemented now (Milestone 10)
+
+```
+drill        8 incidents in a sandbox → detected? → runbook recovery → healthy?   docs/drill_results.md
+rollback     retail.previous.duckdb → retail.duckdb (atomic; replaced build kept as retail.rolled_back.duckdb)
+benchmark    10k / 100k / 500k generated rows: incremental vs full refresh (identical), stage timings   docs/benchmark.md
+lineage      dbt manifest + Python layers + report/sql consumers → Mermaid; net sales column trace (checked)   docs/lineage.md
+test-report  pytest JUnit XML + latest dbt run_results → by area, warnings explained, known gaps   docs/test_report.md
+fetch-uci    UCI zip → xlsx (stdlib zip + XML) → first 50k rows as CSV → data/uci/inbox (separate folders)
+```
+
+Fixes found by the drills, the benchmark and the real data (ADR 0014):
+
+| Found by | Problem | Now |
+|---|---|---|
+| D3 | a sale dated 2031 moved the watermark to 2031 in a "succeeded" run | staging rejects `invoice_after_file_received` |
+| D4 | a crashed run's lock was taken over silently | notice; run needs attention |
+| D5 | lost rows counted as "withheld" (a remainder) | each missing row classified on its own terms; else **lost** → fail |
+| D6 | an unreadable published warehouse blocked every run | publish the checked candidate; never overwrite a good previous build |
+| D8 | no way back from a bad publish | `rollback` |
+| benchmark | zero rejected rows → dbt source matched no files | always write a (possibly empty) rejected part |
+| real data | no customer feed → dbt source matched no files | header-only fallback file |
+| real data | relative `--runs-root` → dbt results in the wrong folder | runner resolves paths |
+| real data | report said "Synthetic data" on real data | banner from the manifest, with attribution |
+
+Operating guide: [runbook.md](runbook.md).
 
 ## Future production extensions (not implemented)
 

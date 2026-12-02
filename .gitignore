@@ -12,6 +12,7 @@ data/current/
 data/warehouse/
 data/runs/
 data/inbox/
+data/uci/
 reports/
 *.duckdb
 *.duckdb.wal

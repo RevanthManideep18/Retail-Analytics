@@ -280,3 +280,31 @@ All results are from real runs. Environment: macOS 27.0.1, Apple M5, 16 GB RAM (
 - Real run: 4.8 s, of which dbt 4.6 s (mostly startup). Fresh candidates keep the warehouse at 2.6 MB, against 5.3 MB for the file rebuilt in place.
 
 **Result:** 123 tests passed (11 new).
+
+## Milestone 10: operations: drills, runbook, benchmark, lineage, test report, real data (2026-12-01)
+
+**Decisions** (ADR 0014)
+
+- `drill`: 8 incidents injected into throwaway copies; each must be detected, then recovered with the runbook's steps, then verified healthy. [Runbook](runbook.md) with first-five-minutes triage and one section per incident and notice.
+- `rollback`: the previous build back in one atomic rename; the replaced build kept.
+- `benchmark`: generated history at 10k / 100k / 500k rows; incremental vs full refresh, checked identical; every stage timed.
+- `lineage`: generated from dbt's manifest + the Python layers + table names in `report.py` and `sql/`; a checked net-sales column trace; a test fails if the committed file is stale.
+- `test-report`: pytest JUnit XML + the latest dbt results, by area, warnings explained, known gaps listed.
+- `fetch-uci`: the real dataset's workbook read with the standard library, first 50,000 rows into a separate data folder.
+
+**What we saw**
+
+- **Drills found four real gaps:**
+  - D3: a sale dated 2031 moved the watermark to 2031 in a run that said `succeeded`; every later delivery would have been pending backfill. Now staging rejects a sale timestamped after its file arrived.
+  - D5: after deleting a current partition, "withheld 110 rows, explained exactly" passed. Withheld was a remainder, and a remainder explains anything. Each missing row is now classified on its own terms; the rest is **lost** and fails.
+  - D6: a corrupted published warehouse made every run fail at the schema check, so the fix could never be published. Now the checked candidate is published, and a broken file never overwrites the good previous build.
+  - D4 recovered silently and D8 had no rollback; both fixed.
+- **Benchmark:** at 500k rows, incremental 0.19 s vs full 0.72 s, identical rows. The daily run takes 7.6 s, of which dbt is 5.9 s (mostly fixed start-up). At this scale incremental saves half a second; the initial load's real cost is Python staging (13.6 s).
+- **Empty inputs broke dbt twice:** a delivery with zero rejects (dbt's rejected-lines source matched no files) and a pipeline without the customer feed. Our fixtures always had both, so no test had ever seen "none".
+- **First benchmark said incremental ≠ full:** my comparison included `ingestion_id`, which contains the ingestion time. The Milestone 3 lesson, met again.
+- **Real data (50,000 rows, 1 Dec 2010 – 9 Jan 2011):** 0 rejected, 36% without a customer, net sales £840,620.50, 5.2 s. It found:
+  - the report said "Synthetic data" (now from the manifest, with attribution);
+  - a relative `--runs-root` sent dbt's results into the dbt folder (paths now resolved);
+  - **8 AMAZONFEE lines on C invoices are 75% of the cancellation value** (−£86,126 of −£114,726); the product-only cancellation rate would be about 2.5%, not 12.7%. Left for the learner to decide (review question).
+
+**Result:** 144 tests passed (21 new); drills 8/8; dbt 80 pass, 4 expected warnings.

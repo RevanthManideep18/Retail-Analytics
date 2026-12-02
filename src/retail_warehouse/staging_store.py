@@ -3,7 +3,7 @@
 Layout (one file per month per source file):
 
     data/staging/sales_lines/invoice_month=YYYY-MM/part-<sha16>.parquet
-    data/staging/rejected_lines/part-<sha16>.parquet
+    data/staging/rejected_lines/part-<sha16>.parquet   (one per source file, possibly 0 rows)
     data/staging/staging_log.jsonl
 
 - ``invoice_month`` comes from the UK business date (``invoice_date_local``),
@@ -147,19 +147,20 @@ def write_staging(
                 written.append(str(final.relative_to(staging_root)))
                 partitions[month] = rows
 
+            # Always written, even with zero rows: "this file was checked and
+            # had no rejects" is a fact worth storing, and readers (dbt's
+            # source) need at least one file to match. Before Milestone 10 an
+            # empty part was deleted, so a pipeline that had never seen a
+            # reject failed `dbt build` (found by the benchmark's clean data).
             rejected_file = rejected_root / part_name
-            if result.rejected:
-                tmp_file = tmp_dir / "rejected.parquet"
-                con.execute(
-                    f"COPY (SELECT * FROM rejected ORDER BY source_record_number) "
-                    f"TO {_sql_path(tmp_file)} (FORMAT parquet, COMPRESSION zstd)"
-                )
-                rejected_root.mkdir(parents=True, exist_ok=True)
-                os.replace(tmp_file, rejected_file)
-                written.append(str(rejected_file.relative_to(staging_root)))
-            elif rejected_file.exists():
-                rejected_file.unlink()
-                removed.append(str(rejected_file.relative_to(staging_root)))
+            tmp_file = tmp_dir / "rejected.parquet"
+            con.execute(
+                f"COPY (SELECT * FROM rejected ORDER BY source_record_number) "
+                f"TO {_sql_path(tmp_file)} (FORMAT parquet, COMPRESSION zstd)"
+            )
+            rejected_root.mkdir(parents=True, exist_ok=True)
+            os.replace(tmp_file, rejected_file)
+            written.append(str(rejected_file.relative_to(staging_root)))
         finally:
             con.close()
 

@@ -41,6 +41,7 @@ Run IDs are `run_<UTC time>_<4 hex>`. `runs` and `run-status [RUN_ID]` read them
   - *Found by simulating four days of deliveries:* the first version failed the run whenever a backfill was pending, so a late correction to December blocked November's new sales from being published until someone backfilled. Readers were left on an older build that was missing the same correction *and* the new data.
 
 **9. A lock** (`data/runs/.lock`, created with `O_EXCL`, holding the PID) prevents two runs at once. A lock whose process no longer exists is stale and taken over.
+  - *Milestone 10:* taking over a stale lock is now a notice (needs attention). An unreadable published warehouse no longer blocks publishing, and `rollback` restores the previous build (ADR 0014).
 
 ## Consequences
 

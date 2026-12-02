@@ -159,9 +159,15 @@ def _clean_text(value: str, flags: set[str]) -> str:
 
 
 def validate_record(
-    values: list[str], contract: StagingContract
+    values: list[str], contract: StagingContract, received_at_utc: datetime | None = None
 ) -> tuple[dict[str, Any] | None, list[str], list[str]]:
-    """Return (typed fields, reject reasons, flags). Fields is None if rejected."""
+    """Return (typed fields, reject reasons, flags). Fields is None if rejected.
+
+    ``received_at_utc`` is when the raw file was ingested. A sale can't have
+    happened after the file reporting it arrived, so a later timestamp is a
+    typo (ADR 0014). Without the check, one wrong year pushes the current
+    layer's watermark into the future and every later delivery looks late.
+    """
     if len(values) != 8:
         return None, ["wrong_field_count"], []
     raw_invoice, raw_code, raw_desc, raw_qty, raw_date, raw_price, raw_customer, raw_country = values
@@ -217,6 +223,8 @@ def validate_record(
     else:
         utc_ts, time_flags = resolve_local_time(local_ts, contract.timezone)
         flag_set.update(time_flags)
+        if received_at_utc is not None and utc_ts > received_at_utc:
+            reasons.append("invoice_after_file_received")
 
     unit_price = None
     price_text = raw_price.strip()
@@ -297,6 +305,7 @@ def stage_file(
     ingestion_id: str,
     file_sha256: str,
     contract: StagingContract,
+    received_at_utc: datetime | None = None,
 ) -> StagingResult:
     result = StagingResult(ingestion_id=ingestion_id, source_file_sha256=file_sha256)
     occurrences: Counter[tuple[str, str]] = Counter()
@@ -307,7 +316,7 @@ def stage_file(
         occurrences[(invoice_part, code_part)] += 1
         line_key = f"{invoice_part}|{code_part}|{occurrences[(invoice_part, code_part)]}"
 
-        fields, reasons, flags = validate_record(values, contract)
+        fields, reasons, flags = validate_record(values, contract, received_at_utc)
         if fields is None:
             result.rejected.append(
                 RejectedLine(
@@ -350,7 +359,10 @@ def stage_ingestion(raw_root: Path, ingestion_id: str, contract: StagingContract
         raise StagingError(
             f"{ingestion_id} has status {record['status']!r}{hint}; only 'accepted' files are staged"
         )
-    return stage_file(raw_root / record["stored_path"], ingestion_id, record["sha256"], contract)
+    return stage_file(
+        raw_root / record["stored_path"], ingestion_id, record["sha256"], contract,
+        received_at_utc=datetime.fromisoformat(record["ingested_at_utc"]),
+    )
 
 
 SALES_RAW_CONTRACT = "online_retail_raw"

@@ -130,11 +130,22 @@ def test_rejected_lines_are_queryable_with_original_text(env):
     assert (4, "£1.25", ["invalid_unit_price"]) in rows
 
 
-def test_rejected_file_is_removed_when_a_restage_has_no_rejects(env):
+def test_rejected_file_is_emptied_not_removed_when_a_restage_has_no_rejects(env):
     staging, _, bad = env
     write_staging(bad, staging, CONTRACT_PATH)
     written = write_staging(dataclasses.replace(bad, rejected=[]), staging, CONTRACT_PATH)
-    assert written.files_removed == [f"rejected_lines/part-{bad.source_file_sha256[:16]}.parquet"]
+    part = f"rejected_lines/part-{bad.source_file_sha256[:16]}.parquet"
+    assert part in written.files_written and not written.files_removed
+    # Zero rows, but typed: readers still find a file with the right columns.
+    assert query(f"SELECT count(*) FROM read_parquet('{staging / part}')") == [(0,)]
+
+
+def test_a_clean_file_still_writes_an_empty_rejected_part(env):
+    # Without it, a pipeline that never saw a reject failed `dbt build`:
+    # the rejected_lines source matched no files (found by the benchmark).
+    staging, good, _ = env
+    write_staging(good, staging, CONTRACT_PATH)
+    assert query(f"SELECT count(*) FROM {rejected_lines_sql(staging)}") == [(0,)]
 
 
 def test_partition_filter_reads_only_matching_files(env):

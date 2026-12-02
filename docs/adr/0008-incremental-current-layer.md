@@ -56,7 +56,9 @@ Month files are written first (temp file + atomic rename), the state last. If a 
 ## Consequences
 
 - Measured on 2026-12-01 (fixture scale, 182 rows): each refresh took 0.03–0.05 s and peaked around 85–90 MiB.
+  - At scale (Milestone 10, [benchmark](../benchmark.md)): with 500,000 rows of history, an incremental refresh took 0.19 s against 0.72 s for a full rebuild, with identical results.
 - Every refresh reads all staged *keys* (invoice number + file) to decide ownership. That's cheap at 50,000 rows; at much larger scale ownership would be stored and updated incrementally too.
 - Same-pipeline output is byte-identical. Two separate pipelines differ only in `ingestion_id` (it contains the ingestion time).
 - A wrong future date in the source would push the watermark too far forward, making on-time rows look "late". Milestone 10's incident drills cover this.
+  - *Confirmed by drill D3, then fixed:* one sale dated 2031 moved the watermark to 2031-01-15 in a run that reported `succeeded`, and every later delivery became pending backfill. Staging now rejects a sale timestamped after its file was received (`invoice_after_file_received`, ADR 0014).
 - Like staging, a month file is swapped one at a time; Milestone 9 adds publish-after-checks.

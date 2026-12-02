@@ -105,3 +105,13 @@ Terms are added when a milestone first uses them.
 | **Breaking vs additive change** | Removing or retyping a column breaks consumers; adding one doesn't. | M9 |
 | **Lock file** | A file that says "a run is in progress", created atomically so only one run can hold it. Stale if its process is gone. | M9 |
 | **Exit code** | The number a command returns to whoever started it (a scheduler): 0 ok, non-zero needs action. | M1, M9 |
+| **Incident drill** | Breaking a copy of the system on purpose to check the break is detected and the documented recovery works. | M10 |
+| **Runbook** | Step-by-step instructions for the person on call: symptom → confirm → fix → verify. | M10 |
+| **Rollback** | Putting the previous published version back, to buy time while the cause is fixed. | M10 |
+| **Explained by subtraction** | Calling whatever is left over by one name. It "explains" everything, including losses, so each difference must be computed on its own terms. | M10 |
+| **Benchmark** | Measuring time and memory at several data sizes, to see what grows and what doesn't. | M10 |
+| **Fixed cost vs per-row cost** | Time spent regardless of data size (dbt's start-up) vs time that grows with rows (Python staging). | M10 |
+| **Lineage** | Which tables (and columns) each table is built from, and who reads it: answers "if this changes, what breaks?" | M10 |
+| **Generated documentation** | Docs produced from the code itself, with a test that fails when they're out of date. | M10 |
+| **Empty-input case** | What happens when a source has no files or a step has no rows: easy to forget, because test data always has some. | M10 |
+| **Attribution** | Naming a dataset's creator and license wherever it's used; required by CC BY. | M10 |

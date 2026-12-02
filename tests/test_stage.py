@@ -17,6 +17,7 @@ from retail_warehouse.stage import (
     resolve_local_time,
     stage_file,
     stage_ingestion,
+    validate_record,
     write_preview,
 )
 
@@ -161,8 +162,25 @@ def test_malformed_fixture_rejects_each_rule(malformed_result):
             assert expected in by_record[number], (number, label, by_record[number])
 
 
+# Rules about the record's own text. invoice_after_file_received compares the
+# record with its file's ingestion time instead, so it has its own test.
+RECEIPT_RULES = {"invoice_after_file_received"}
+
+
 def test_malformed_fixture_covers_every_declared_reject_reason(malformed_result):
-    assert set(malformed_result.reason_counts()) == CONTRACT.reject_reasons
+    assert set(malformed_result.reason_counts()) == CONTRACT.reject_reasons - RECEIPT_RULES
+
+
+def test_a_sale_dated_after_its_file_arrived_is_rejected():
+    received = datetime(2011, 1, 10, 12, 0, tzinfo=UTC)
+    row = ["950001", "90001", "SYNTHETIC RED HEART LANTERN", "1", "{}", "2.55", "90001", "United Kingdom"]
+    typo = validate_record([*row[:4], "2031-01-10 11:00:00", *row[5:]], CONTRACT, received)
+    assert typo[0] is None and typo[1] == ["invoice_after_file_received"]
+    # Exactly at, or before, receipt is fine (11:59 UK time in January = 11:59 UTC).
+    on_time = validate_record([*row[:4], "2011-01-10 11:59:00", *row[5:]], CONTRACT, received)
+    assert on_time[0] is not None
+    # No receipt time known (staging a loose file): the rule doesn't apply.
+    assert validate_record([*row[:4], "2031-01-10 11:00:00", *row[5:]], CONTRACT)[0] is not None
 
 
 def test_rejected_rows_keep_their_original_text(malformed_result):

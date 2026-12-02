@@ -14,6 +14,12 @@
     python -m retail_warehouse run [--allow-schema-change]       # the whole pipeline, once
     python -m retail_warehouse runs                              # recent runs
     python -m retail_warehouse run-status [RUN_ID]               # stages of one run
+    python -m retail_warehouse rollback                          # put the previous build back
+    python -m retail_warehouse drill [--only D5]                 # incident drills in a sandbox
+    python -m retail_warehouse benchmark [--rows N ...]          # incremental vs full, by data size
+    python -m retail_warehouse lineage [--out docs/lineage.md]   # tables and net sales, source to report
+    python -m retail_warehouse test-report [--out docs/test_report.md]   # after pytest --junitxml
+    python -m retail_warehouse fetch-uci [--rows 50000]          # optional real data → data/uci/inbox
 """
 
 from __future__ import annotations
@@ -38,7 +44,7 @@ from retail_warehouse.current import (
 from retail_warehouse.dbt_runner import run_dbt
 from retail_warehouse.reconcile import format_reconciliation, reconcile
 from retail_warehouse.report import write_report
-from retail_warehouse.runner import Paths, Runner, RunLocked, format_run
+from retail_warehouse.runner import Paths, Runner, RunLocked, StageFailed, format_run, rollback
 from retail_warehouse.ingest import IngestionError, Manifest, ingest_file, verify_raw
 from retail_warehouse.stage import (
     StagingContract,
@@ -228,12 +234,16 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_run(args: argparse.Namespace) -> int:
-    paths = Paths(
-        inbox=args.inbox, raw=args.raw_root, staging=args.staging_root, current=args.current_root,
-        warehouse=args.warehouse_path, runs=args.runs_root, report=args.report_out,
-        contracts=CONTRACTS_DIR, staging_contract=STAGING_CONTRACT,
+def _paths(args: argparse.Namespace) -> Paths:
+    return Paths(
+        inbox=getattr(args, "inbox", INBOX_ROOT), raw=args.raw_root, staging=args.staging_root,
+        current=args.current_root, warehouse=args.warehouse_path, runs=args.runs_root,
+        report=getattr(args, "report_out", REPORT_PATH), contracts=CONTRACTS_DIR, staging_contract=STAGING_CONTRACT,
     )
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    paths = _paths(args)
     runner = Runner(
         paths, max_attempts=args.max_attempts, allow_schema_change=args.allow_schema_change,
         lookback_days=args.lookback_days,
@@ -245,6 +255,115 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 1
     print(format_run(json.loads((args.runs_root / record.run_id / "run.json").read_text())))
     return record.exit_code
+
+
+def cmd_rollback(args: argparse.Namespace) -> int:
+    try:
+        result = rollback(_paths(args))
+    except (RunLocked, StageFailed) as error:
+        logger.error("Not rolled back: %s", error)
+        return 1
+    print(f"{result['run_id']}: previous build restored to {args.warehouse_path}")
+    print(f"the replaced build is kept as {result['kept_as']}")
+    print("next: fix the cause; `report` now warns that the warehouse is behind the current layer")
+    return 0
+
+
+def cmd_drill(args: argparse.Namespace) -> int:
+    from datetime import UTC, datetime
+
+    from retail_warehouse.dbt_runner import DBT_PROJECT_DIR
+    from retail_warehouse.drills import format_results, results_markdown, run_drills
+
+    logging.getLogger().setLevel(logging.WARNING)  # the drills' own runs are noisy
+    results = run_drills(CONTRACTS_DIR, FIXTURE_DIR, DBT_PROJECT_DIR, only=args.only)
+    print(format_results(results))
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(results_markdown(results, f"{datetime.now(UTC):%Y-%m-%d}"), encoding="utf-8")
+        print(f"wrote {args.out}")
+    return 0 if all(r.passed for r in results) else 1
+
+
+def cmd_benchmark(args: argparse.Namespace) -> int:
+    import platform
+    from datetime import UTC, datetime
+
+    from retail_warehouse.benchmark import benchmark, format_results, results_markdown
+
+    logging.getLogger().setLevel(logging.WARNING)
+    results = []
+    for rows in sorted(args.rows or [10_000, 100_000, 500_000]):
+        print(f"benchmarking {rows:,} rows ...", flush=True)
+        results.append(benchmark(rows, CONTRACTS_DIR, FIXTURE_DIR))
+    print(format_results(results))
+    if args.out:
+        machine = f"{platform.system()} {platform.machine()}, Python {platform.python_version()}, DuckDB {duckdb.__version__}"
+        args.out.write_text(results_markdown(results, f"{datetime.now(UTC):%Y-%m-%d}", machine), encoding="utf-8")
+        print(f"wrote {args.out}")
+    return 0 if all(r.identical for r in results) else 1
+
+
+def cmd_lineage(args: argparse.Namespace) -> int:
+    from datetime import UTC, datetime
+
+    from retail_warehouse.dbt_runner import DBT_PROJECT_DIR
+    from retail_warehouse.lineage import build_graph, check_trace, consumers, parse_manifest, to_markdown
+
+    def parse(target: Path):
+        return run_dbt(["parse"], current_root=args.current_root, staging_root=args.staging_root,
+                       warehouse_path=args.warehouse_path, raw_root=args.raw_root, target_path=target)
+
+    manifest = parse_manifest(DBT_PROJECT_DIR, parse)
+    graph = build_graph(manifest, consumers(Path(__file__).with_name("report.py"), PROJECT_ROOT / "sql"))
+    problems = check_trace(graph["models"], CONTRACTS_DIR)
+    if problems:
+        logger.error("net sales trace names columns that don't exist: %s", ", ".join(problems))
+        return 1
+    text = to_markdown(graph, f"{datetime.now(UTC):%Y-%m-%d}")
+    if args.out:
+        args.out.write_text(text, encoding="utf-8")
+        print(f"wrote {args.out}: {len(graph['models'])} models, {len(graph['sources'])} sources, "
+              f"{len(graph['reads'])} consumers")
+    else:
+        print(text)
+    return 0
+
+
+def cmd_test_report(args: argparse.Namespace) -> int:
+    from datetime import UTC, datetime
+
+    from retail_warehouse.test_report import latest_dbt_target, read_dbt, read_junit, to_markdown
+
+    if not args.junit.exists():
+        logger.error("%s not found; run: .venv/bin/python -m pytest --junitxml=%s", args.junit, args.junit)
+        return 1
+    cases = read_junit(args.junit)
+    target = latest_dbt_target(args.runs_root)
+    text = to_markdown(cases, read_dbt(target) if target else None, f"{datetime.now(UTC):%Y-%m-%d}")
+    if args.out:
+        args.out.write_text(text, encoding="utf-8")
+        print(f"wrote {args.out}")
+    else:
+        print(text)
+    return 0 if all(c["status"] != "failed" for c in cases) else 1
+
+
+def cmd_fetch_uci(args: argparse.Namespace) -> int:
+    from retail_warehouse.uci import UCI_URL, convert, download
+
+    zip_path = args.zip
+    if zip_path is None:
+        zip_path = PROJECT_ROOT / "data" / "uci" / "download" / "online_retail.zip"
+        if not zip_path.exists():
+            print(f"downloading {UCI_URL} ...", flush=True)
+            download(zip_path)
+    out = args.inbox / "uci_online_retail" / f"uci_online_retail_first{args.rows}.csv"
+    count = convert(zip_path, out, args.rows)
+    print(f"wrote {count:,} rows to {out}")
+    print("Chen, D. (2015). Online Retail [Dataset]. UCI Machine Learning Repository. "
+          "https://doi.org/10.24432/C5BW33 (CC BY 4.0)")
+    return 0
 
 
 def cmd_runs(args: argparse.Namespace) -> int:
@@ -382,6 +501,35 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--max-attempts", type=int, default=3, help="per stage, for transient errors only")
     run.add_argument("--lookback-days", type=int, default=DEFAULT_LOOKBACK_DAYS)
     run.set_defaults(handler=cmd_run)
+
+    commands.add_parser(
+        "rollback", help="put the previous published build back (keeps the replaced one)"
+    ).set_defaults(handler=cmd_rollback)
+
+    drill = commands.add_parser("drill", help="break a sandbox copy on purpose, recover, verify (docs/runbook.md)")
+    drill.add_argument("--only", action="append", metavar="ID", help="e.g. D5; repeatable; default: all")
+    drill.add_argument("--out", type=Path, help="also write a Markdown results table")
+    drill.set_defaults(handler=cmd_drill)
+
+    bench = commands.add_parser("benchmark", help="time incremental vs full refresh on generated data")
+    bench.add_argument("--rows", type=int, action="append", help="history size; repeatable (default 10k, 100k, 500k)")
+    bench.add_argument("--out", type=Path, help="also write a Markdown report")
+    bench.set_defaults(handler=cmd_benchmark)
+
+    lineage = commands.add_parser("lineage", help="table and column lineage from dbt's manifest (Mermaid)")
+    lineage.add_argument("--out", type=Path, help="write Markdown here instead of printing it")
+    lineage.set_defaults(handler=cmd_lineage)
+
+    test_report = commands.add_parser("test-report", help="summarise pytest (JUnit XML) and dbt test results")
+    test_report.add_argument("--junit", type=Path, default=PROJECT_ROOT / "reports" / "pytest.xml")
+    test_report.add_argument("--out", type=Path, help="write Markdown here instead of printing it")
+    test_report.set_defaults(handler=cmd_test_report)
+
+    uci = commands.add_parser("fetch-uci", help="optional: real UCI Online Retail rows → a separate inbox")
+    uci.add_argument("--rows", type=int, default=50_000, help="first N data rows (default 50,000)")
+    uci.add_argument("--zip", type=Path, help="use a downloaded online+retail.zip instead of downloading")
+    uci.add_argument("--inbox", type=Path, default=PROJECT_ROOT / "data" / "uci" / "inbox")
+    uci.set_defaults(handler=cmd_fetch_uci)
 
     runs = commands.add_parser("runs", help="list recent runs")
     runs.add_argument("--limit", type=int, default=10)

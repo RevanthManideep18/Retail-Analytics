@@ -2,9 +2,9 @@
 
 A production-inspired, local batch data platform for learning data engineering. The goal: trustworthy sales, cancellation, product and customer reports from messy transaction data.
 
-Built with Python, DuckDB, Parquet, dbt and pytest. The default path needs no cloud, credentials, Docker or network: it runs on a deterministic **synthetic** fixture. The real [UCI Online Retail](https://doi.org/10.24432/C5BW33) dataset (CC BY 4.0) will be an optional download in a later milestone. See [docs/sources.md](docs/sources.md) for attribution.
+Built with Python, DuckDB, Parquet, dbt and pytest. The default path needs no cloud, credentials, Docker or network: it runs on a deterministic **synthetic** fixture. The real [UCI Online Retail](https://doi.org/10.24432/C5BW33) dataset (CC BY 4.0) is an optional download (`fetch-uci`). See [docs/sources.md](docs/sources.md) for attribution.
 
-**Status: Milestones 1–9 of 10 are implemented (raw landing; contracts and row identity; partitioned Parquet staging; incremental current layer; dbt foundations; dimensional model; SCD Type 2 customers; marts, reconciliation and report; the runner).** See [docs/architecture.md](docs/architecture.md) for the full plan.
+**Status: all 10 milestones are implemented (raw landing; contracts and row identity; partitioned Parquet staging; incremental current layer; dbt foundations; dimensional model; SCD Type 2 customers; marts, reconciliation and report; the runner; operations: drills, runbook, benchmark, lineage, test report, real data).** See [docs/architecture.md](docs/architecture.md) for the full plan.
 
 ## Setup
 
@@ -52,12 +52,12 @@ cp data/fixtures/customer_changes_synthetic_0*_v1.csv data/inbox/customer_change
 .venv/bin/python -m retail_warehouse dbt test --select stg_sales_lines   # any dbt arguments pass through
 .venv/bin/python -m retail_warehouse reconcile              # raw → staging → current → fact → marts, every difference explained
 .venv/bin/python -m retail_warehouse report                 # reports/retail_report.md
-.venv/bin/python -m pytest                                  # 123 offline tests
+.venv/bin/python -m pytest                                  # all offline tests
 ```
 
 `ingest` exit codes: `0` accepted or repeated (safe no-op), `2` stored but rejected (schema or encoding), `1` nothing recorded (missing file, unknown source).
 
-`stage` validates every record against [`contracts/sales_line_staging.v1.json`](contracts/sales_line_staging.v1.json): typed values, exact `Decimal` money, UK local time plus UTC, 12 reject reasons and 13 quality flags. Each row gets a `source_row_id` (file hash + record number) and a `line_key` (invoice | stock code | occurrence).
+`stage` validates every record against [`contracts/sales_line_staging.v1.json`](contracts/sales_line_staging.v1.json): typed values, exact `Decimal` money, UK local time plus UTC, 13 reject reasons and 13 quality flags. Each row gets a `source_row_id` (file hash + record number) and a `line_key` (invoice | stock code | occurrence).
 
 Staged rows are written as Parquet, one file per UK business month per source file:
 
@@ -137,6 +137,27 @@ FROM main_warehouse.fct_sales_lines f JOIN main_warehouse.dim_date d USING (date
 GROUP BY ALL ORDER BY 1;
 ```
 
+### Operations (Milestone 10)
+
+```bash
+.venv/bin/python -m retail_warehouse drill                  # 8 incidents in a sandbox: detected? recovered? (~80 s)
+.venv/bin/python -m retail_warehouse rollback               # put the previous published build back
+.venv/bin/python -m retail_warehouse benchmark              # incremental vs full refresh at 10k/100k/500k rows
+.venv/bin/python -m retail_warehouse lineage --out docs/lineage.md
+.venv/bin/python -m pytest --junitxml=reports/pytest.xml && .venv/bin/python -m retail_warehouse test-report --out docs/test_report.md
+```
+
+When a run alerts, start with the [runbook](docs/runbook.md). Results: [drills](docs/drill_results.md), [benchmark](docs/benchmark.md), [lineage](docs/lineage.md), [test report](docs/test_report.md). See [ADR 0014](docs/adr/0014-operations-drills-benchmark-lineage.md).
+
+**Real data (optional, needs network once).** Real rows go in their own data folder, never mixed with the synthetic ones:
+
+```bash
+.venv/bin/python -m retail_warehouse fetch-uci             # first 50,000 rows → data/uci/inbox/uci_online_retail/
+.venv/bin/python -m retail_warehouse --raw-root data/uci/raw --staging-root data/uci/staging \
+  --current-root data/uci/current --warehouse-path data/uci/warehouse/retail.duckdb --runs-root data/uci/runs \
+  run --inbox data/uci/inbox --report-out reports/uci_report.md
+```
+
 ## The synthetic fixture
 
 `data/fixtures/online_retail_synthetic_v1.csv`: 176 rows, 78 invoices. **Every value is invented**: invoice numbers 900001+, customer IDs 90001+, and "SYNTHETIC" in every description. It contains 17 deliberate scenarios plus seeded ordinary sales:
@@ -175,6 +196,7 @@ Two **delivery** files simulate later arrivals for Milestone 4:
 - [Architecture and plan](docs/architecture.md)
 - [Glossary](docs/glossary.md)
 - [Learning journal](docs/learning_journal.md)
-- Architecture decision records: [0001 environment](docs/adr/0001-python-environment-and-lockfile.md), [0002 dbt and DuckDB versions](docs/adr/0002-dbt-core-v1-with-duckdb-1-5.md), [0003 raw layer](docs/adr/0003-content-addressed-raw-layer.md), [0004 timestamps](docs/adr/0004-timestamps-uk-local-time.md), [0005 row identity](docs/adr/0005-row-identity.md), [0006 money](docs/adr/0006-money-as-decimal.md), [0007 Parquet staging](docs/adr/0007-partitioned-parquet-staging.md), [0008 incremental current layer](docs/adr/0008-incremental-current-layer.md), [0009 dbt foundations](docs/adr/0009-dbt-foundations.md), [0010 dimensional model](docs/adr/0010-dimensional-model.md), [0011 SCD2 customers](docs/adr/0011-scd2-customers.md), [0012 marts, reconciliation, report](docs/adr/0012-marts-reconciliation-report.md), [0013 runner and safe publish](docs/adr/0013-runner-and-safe-publish.md)
+- Operations: [runbook](docs/runbook.md), [drill results](docs/drill_results.md), [benchmark](docs/benchmark.md), [lineage](docs/lineage.md), [test report](docs/test_report.md)
+- Architecture decision records: [0001 environment](docs/adr/0001-python-environment-and-lockfile.md), [0002 dbt and DuckDB versions](docs/adr/0002-dbt-core-v1-with-duckdb-1-5.md), [0003 raw layer](docs/adr/0003-content-addressed-raw-layer.md), [0004 timestamps](docs/adr/0004-timestamps-uk-local-time.md), [0005 row identity](docs/adr/0005-row-identity.md), [0006 money](docs/adr/0006-money-as-decimal.md), [0007 Parquet staging](docs/adr/0007-partitioned-parquet-staging.md), [0008 incremental current layer](docs/adr/0008-incremental-current-layer.md), [0009 dbt foundations](docs/adr/0009-dbt-foundations.md), [0010 dimensional model](docs/adr/0010-dimensional-model.md), [0011 SCD2 customers](docs/adr/0011-scd2-customers.md), [0012 marts, reconciliation, report](docs/adr/0012-marts-reconciliation-report.md), [0013 runner and safe publish](docs/adr/0013-runner-and-safe-publish.md), [0014 operations](docs/adr/0014-operations-drills-benchmark-lineage.md)
 - [Data sources and attribution](docs/sources.md)
 - Contracts: [`contracts/online_retail_raw.v1.json`](contracts/online_retail_raw.v1.json), [`contracts/sales_line_staging.v1.json`](contracts/sales_line_staging.v1.json), [`contracts/customer_changes_raw.v1.json`](contracts/customer_changes_raw.v1.json), [`contracts/sources.json`](contracts/sources.json)

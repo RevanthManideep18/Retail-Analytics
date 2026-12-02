@@ -8,8 +8,10 @@ themselves, not from logs, so a stale or partial build shows up:
     raw records (manifest)            every data row of every accepted sales file
       − rejected in staging           reasons in rejected_lines
     = staged accepted                 data/staging/sales_lines
+      − awaiting backfill             rows in months recorded as pending backfill
       − superseded                    an older version of an invoice a newer file re-sent
-      − withheld                      invoices with no valid version (ADR 0008)
+      − withheld                      invoices whose every version had a rejected line (ADR 0008)
+      (− lost                         anything else: a failed check)
     = current layer                   data/current/sales_lines  (and = a full rebuild)
     = warehouse fact                  fct_sales_lines           (else: dbt build is stale)
     = marts                           exact totals              (net sales definition)
@@ -101,39 +103,75 @@ def reconcile(raw_root: Path, staging_root: Path, current_root: Path, warehouse_
             else "not staged or partly staged: " + "; ".join(unbalanced) + " (run `stage`)",
         )
 
-        # Staged rows missing from current, with the reason for each.
+        # Staged rows missing from current, each with a NAMED reason computed
+        # on its own terms, never as "whatever is left over" (a remainder would
+        # absorb a lost partition; found by the Milestone 10 drills):
+        #   awaiting backfill  its month is recorded as pending backfill
+        #   superseded         current holds another version of the invoice
+        #   withheld           every version of the invoice had a rejected line
+        #   lost               none of the above: unexplained
+        state = RefreshState.load(current_root)
+        pending_months = sorted(state.pending_backfill) if state else []
         con.execute(f"CREATE TEMP VIEW staged AS SELECT * FROM {sales_lines_sql(staging_root)}")
         con.execute(f"CREATE TEMP VIEW cur AS SELECT * FROM {current_lines_sql(current_root)}")
-        (superseded_n, superseded_amt, withheld_n, withheld_amt, orphans) = con.execute(
+        con.execute(
+            f"CREATE TEMP VIEW rejected_invoices AS SELECT DISTINCT split_part(line_key, '|', 1) AS invoice_no, "
+            f"source_file_sha256 FROM {rejected_lines_sql(staging_root)}" if has_rejects else
+            "CREATE TEMP VIEW rejected_invoices AS SELECT NULL::VARCHAR AS invoice_no, "
+            "NULL::VARCHAR AS source_file_sha256 WHERE false"
+        )
+        con.execute(
+            "CREATE TEMP VIEW withheld_invoices AS "
+            "SELECT s.invoice_no FROM (SELECT DISTINCT invoice_no, source_file_sha256 FROM staged) s "
+            "LEFT JOIN rejected_invoices r USING (invoice_no, source_file_sha256) "
+            "GROUP BY s.invoice_no HAVING bool_and(r.invoice_no IS NOT NULL)"
+        )
+        rows = con.execute(
             """
             WITH missing AS (
                 SELECT s.* FROM staged s ANTI JOIN cur c USING (source_row_id)
             ), classified AS (
-                SELECT m.line_amount,
-                       EXISTS (SELECT 1 FROM cur c WHERE c.invoice_no = m.invoice_no) AS superseded
-                FROM missing m
+                SELECT line_amount, CASE
+                    WHEN list_contains($pending, invoice_month) THEN 'awaiting backfill'
+                    WHEN invoice_no IN (SELECT invoice_no FROM cur) THEN 'superseded'
+                    WHEN invoice_no IN (SELECT invoice_no FROM withheld_invoices) THEN 'withheld'
+                    ELSE 'lost' END AS reason
+                FROM missing
             )
-            SELECT count(*) FILTER (WHERE superseded), coalesce(sum(line_amount) FILTER (WHERE superseded), 0),
-                   count(*) FILTER (WHERE NOT superseded), coalesce(sum(line_amount) FILTER (WHERE NOT superseded), 0),
-                   (SELECT count(*) FROM cur c ANTI JOIN staged s USING (source_row_id))
-            FROM classified
-            """
-        ).fetchone()
+            SELECT reason, count(*), sum(line_amount) FROM classified GROUP BY reason
+            """,
+            {"pending": pending_months},
+        ).fetchall()
+        missing = {reason: (n, amount) for reason, n, amount in rows}
+        orphans = con.execute("SELECT count(*) FROM cur ANTI JOIN staged USING (source_row_id)").fetchone()[0]
         current_rows, current_amount = con.execute("SELECT count(*), coalesce(sum(line_amount), 0) FROM cur").fetchone()
-        rec.steps.append(Step("  − superseded", superseded_n, superseded_amt, "older versions of re-sent invoices"))
-        rec.steps.append(Step("  − withheld", withheld_n, withheld_amt, "invoices with no valid version"))
+        notes = {
+            "awaiting backfill": "newer rows in pending-backfill months",
+            "superseded": "other versions of invoices current holds (older, or newer but incomplete)",
+            "withheld": "invoices with no valid version",
+            "lost": "UNEXPLAINED: staged but missing from current",
+        }
+        for reason, note in notes.items():
+            if reason in ("superseded", "withheld") or reason in missing:
+                n, amount = missing.get(reason, (0, Decimal(0)))
+                rec.steps.append(Step(f"  − {reason}", n, amount, note))
         rec.steps.append(Step("= current layer", current_rows, current_amount))
+        lost_n, lost_amount = missing.get("lost", (0, Decimal(0)))
+        explained_n = sum(n for n, _ in missing.values())
+        explained_amount = sum((a for _, a in missing.values()), Decimal(0))
+        balanced = staged_rows - explained_n == current_rows and staged_amount - explained_amount == current_amount
         rec.check(
-            "staged − superseded − withheld = current",
-            orphans == 0 and staged_rows - superseded_n - withheld_n == current_rows
-            and staged_amount - superseded_amt - withheld_amt == current_amount,
-            "explained exactly" if orphans == 0 else f"{orphans} current row(s) not found in staging",
+            "staged − named differences = current",
+            orphans == 0 and lost_n == 0 and balanced,
+            f"{orphans} current row(s) not found in staging" if orphans
+            else f"{lost_n} staged row(s) (£{lost_amount}) missing from current for no recorded reason "
+                 "(see `verify-current`; recover with `refresh-current --full`)" if lost_n
+            else "explained exactly",
         )
     finally:
         con.close()
 
     diffs = verify_current(staging_root, current_root, raw_root)
-    state = RefreshState.load(current_root)
     # A month recorded as pending backfill is a KNOWN, named difference
     # (ADR 0008): explained, so it doesn't fail the check; it stays a notice.
     # Any other month that differs is unexplained.

@@ -218,7 +218,9 @@ def test_a_live_lock_blocks_a_second_run_and_a_stale_one_is_taken_over(base):
         with pytest.raises(RunLocked, match="run_a"):
             runner(base).run()
     lock.write_text(json.dumps({"pid": 999_999_999, "run_id": "crashed"}))  # no such process
-    assert runner(base).run().status == "succeeded"
+    record = runner(base).run()
+    assert record.status == "needs_attention"  # published, but why did "crashed" die?
+    assert any("took over the lock of crashed" in n for n in record.notices)
     assert not lock.exists()
 
 
@@ -232,3 +234,25 @@ def test_cli_run_runs_and_run_status(base, capsys):
     assert main(args + ["run-status"]) == 0
     out = capsys.readouterr().out
     assert "succeeded" in out and "publish" in out
+
+
+def test_a_clean_delivery_without_the_customer_feed_still_builds(tmp_path):
+    # Found by the benchmark and the real UCI data: with zero rejected rows
+    # and no customer-change files, dbt's sources matched no files and the
+    # build failed. Staging now always writes a (possibly empty) rejected
+    # part, and dbt reads a header-only feed file when none exists.
+    drop(tmp_path, "online_retail_synthetic", fixtures.delivery_filename("01"))
+    record = runner(tmp_path).run()
+    assert record.status == "succeeded", [s.error for s in record.stages if s.error]
+    assert stage(record, "stage").metrics["rejected"] == 0
+    assert stage(record, "dbt_build").metrics.get("dbt_error", 0) == 0
+
+
+def test_relative_paths_still_put_dbt_results_in_the_run_folder(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    drop(tmp_path, "online_retail_synthetic", fixtures.delivery_filename("01"))
+    relative = Paths(**{k: (Path(v).relative_to(tmp_path) if Path(v).is_relative_to(tmp_path) else v)
+                        for k, v in vars(make_paths(tmp_path)).items()})
+    record = Runner(relative, backoff_seconds=0, sleep=lambda _: None).run()
+    assert stage(record, "dbt_build").metrics.get("dbt_pass", 0) > 0  # run_results.json was found
+    assert (tmp_path / "runs" / record.run_id / "dbt_target" / "run_results.json").exists()

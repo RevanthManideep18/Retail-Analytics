@@ -35,14 +35,14 @@ Every mart uses the macros, so changing the definition changes every mart togeth
 **3. Reconciliation chain** (`python -m retail_warehouse reconcile`, `reconcile.py`). Computed from the stored files and tables themselves, not from logs:
 
 ```
-raw records − rejected = staged accepted − superseded − withheld = current = fact → marts
+raw records − rejected = staged accepted − awaiting backfill − superseded − withheld = current = fact → marts
 ```
 
-Every difference has a name. Checks: each raw file fully staged; staged − superseded − withheld = current exactly (rows and money); current = full rebuild (months recorded as pending backfill count as explained, see ADR 0013); fact = current (otherwise **the warehouse is stale**); marts = fact on exact totals. Pending backfills and unresolved corrections are listed as notices. Exit code 1 on any failed check.
+Every difference has a name. Checks: each raw file fully staged; staged − named differences = current exactly (rows and money), where each staged row missing from current is classified *on its own terms* (awaiting backfill: its month is pending; superseded: current holds another version of the invoice; withheld: every version of the invoice had a rejected line) and anything else is **lost** and fails the check (Milestone 10: a remainder-based "withheld" had absorbed a deleted partition, drill D5); current = full rebuild (months recorded as pending backfill count as explained, see ADR 0013); fact = current (otherwise **the warehouse is stale**); marts = fact on exact totals. Pending backfills and unresolved corrections are listed as notices. Exit code 1 on any failed check.
 
 **4. SQL examples** in `sql/`, one question per file with the reasoning in comments. Each is run by pytest against a freshly built warehouse. Comments contain no semicolons, because many tools split scripts on `;` blindly.
 
-**5. Report** (`python -m retail_warehouse report` → `reports/retail_report.md`, gitignored). Headline, months, top products (service lines listed separately), customers, data quality, the reconciliation itself, and definitions. It's labeled synthetic. If reconciliation fails, the report is still written but starts with a warning, and the command exits 1, so a scheduler won't publish it. Written atomically.
+**5. Report** (`python -m retail_warehouse report` → `reports/retail_report.md`, gitignored). Headline, months, top products (service lines listed separately), customers, data quality, the reconciliation itself, and definitions. Its banner names the source from the manifest: synthetic, or the real source's attribution and license (Milestone 10; it used to say synthetic regardless). If reconciliation fails, the report is still written but starts with a warning, and the command exits 1, so a scheduler won't publish it. Written atomically.
 
 ## Consequences
 

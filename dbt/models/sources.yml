@@ -48,5 +48,5 @@ sources:
         description: Every stored customer-change CSV, all values as text, with its file path.
         meta:
           external_location: >-
-            read_csv('{{ env_var('RW_RAW_ROOT') }}/customer_changes_synthetic/sha256-*/*.csv',
+            read_csv('{{ env_var('RW_CUSTOMER_CHANGES_FILES') }}',
             header = true, all_varchar = true, filename = true)

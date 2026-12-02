@@ -141,6 +141,7 @@ class RunLock:
 
     def __init__(self, path: Path, run_id: str):
         self.path, self.run_id = path, run_id
+        self.took_over: dict[str, Any] | None = None  # the stale holder, if any
 
     def __enter__(self) -> RunLock:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -152,6 +153,7 @@ class RunLock:
                 if _process_alive(holder.get("pid")):
                     raise RunLocked(f"run {holder.get('run_id')} (pid {holder.get('pid')}) is still running")
                 self.path.unlink(missing_ok=True)  # stale: its process is gone
+                self.took_over = holder
                 continue
             with os.fdopen(fd, "w") as handle:
                 json.dump({"pid": os.getpid(), "run_id": self.run_id, "started_at": _now()}, handle)
@@ -185,7 +187,9 @@ class Runner:
         lookback_days: int = 7,
         sleep: Callable[[float], None] = time.sleep,
     ):
-        self.paths = paths
+        # Absolute paths: dbt resolves a relative --target-path against ITS
+        # project folder, not ours (found running with --runs-root data/uci/runs).
+        self.paths = Paths(**{k: Path(v).resolve() for k, v in vars(paths).items()})
         self.max_attempts = max_attempts
         self.backoff_seconds = backoff_seconds
         self.allow_schema_change = allow_schema_change
@@ -198,7 +202,15 @@ class Runner:
         record = RunRecord(run_id=run_id, started_at=_now(), stages=[StageRecord(n) for n in STAGES])
         self.run_dir = self.paths.runs / run_id
         started = time.perf_counter()
-        with RunLock(self.paths.runs / ".lock", run_id):
+        with RunLock(self.paths.runs / ".lock", run_id) as lock:
+            if lock.took_over:
+                # A run died without cleaning up (killed, power cut): this run
+                # repairs the state, but someone should find out why it died.
+                stale = lock.took_over.get("run_id")
+                record.notices.append(
+                    f"took over the lock of {stale} (pid {lock.took_over.get('pid')}), which had stopped "
+                    f"without finishing: see `run-status {stale}`"
+                )
             self._save(record)
             failed = False
             for stage in record.stages:
@@ -355,7 +367,18 @@ class Runner:
         new = _columns(self.paths.candidate(record.run_id))
         if not self.paths.warehouse.exists():
             return {"first_publish": True, "columns": len(new)}
-        changes = diff_columns(_columns(self.paths.warehouse), new)
+        try:
+            old = _columns(self.paths.warehouse)
+        except duckdb.Error as error:
+            # The published file is broken (found by the Milestone 10 drills):
+            # readers already can't use it, and the candidate has passed every
+            # check, so publishing it is strictly better than failing. Compare
+            # with the previous build instead, if that one is readable.
+            record.notices.append(f"published warehouse was unreadable ({type(error).__name__}); replaced")
+            if not _readable(self.paths.previous):
+                return {"published_unreadable": True, "columns": len(new)}
+            old = _columns(self.paths.previous)
+        changes = diff_columns(old, new)
         if any(changes.values()):
             _append_jsonl(self.paths.runs / "schema_changes.jsonl",
                           {"run_id": record.run_id, "layer": "warehouse", **changes})
@@ -371,8 +394,10 @@ class Runner:
 
     def _stage_publish(self, record: RunRecord) -> dict[str, Any]:
         candidate = self.paths.candidate(record.run_id)
-        if self.paths.warehouse.exists():
-            shutil.copy2(self.paths.warehouse, self.paths.previous)  # for rollback
+        # Keep the outgoing build for rollback, unless it is broken: never
+        # overwrite a good previous build with an unreadable one.
+        if _readable(self.paths.warehouse):
+            shutil.copy2(self.paths.warehouse, self.paths.previous)
         self.paths.warehouse.parent.mkdir(parents=True, exist_ok=True)
         # One atomic rename: a reader opening the warehouse gets either the
         # old complete file or the new complete file, never a mixture.
@@ -403,6 +428,41 @@ def _columns(database: Path) -> dict[str, str]:
     finally:
         con.close()
     return {f"{s}.{t}.{c}": dtype for s, t, c, dtype in rows}
+
+
+def _readable(database: Path) -> bool:
+    if not database.exists():
+        return False
+    try:
+        _columns(database)
+    except duckdb.Error:
+        return False
+    return True
+
+
+def rollback(paths: Paths) -> dict[str, Any]:
+    """Put the previous published build back (``python -m retail_warehouse rollback``).
+
+    The previous build is copied into place with one atomic rename, so it
+    stays available; the build being replaced is kept as
+    ``retail.rolled_back.duckdb`` for investigation. Takes the run lock, so it
+    can't race a run. The next ``run`` publishes a fresh build again: roll
+    back to buy time, then fix the cause.
+    """
+    rollback_id = f"rollback_{datetime.now(UTC):%Y%m%dT%H%M%SZ}_{secrets.token_hex(2)}"
+    with RunLock(paths.runs / ".lock", rollback_id):
+        if not _readable(paths.previous):
+            raise StageFailed(f"no readable previous build at {paths.previous}; re-run instead")
+        rolled_back = paths.warehouse.with_name(paths.warehouse.stem + ".rolled_back.duckdb")
+        if paths.warehouse.exists():
+            shutil.copy2(paths.warehouse, rolled_back)
+        tmp = paths.warehouse.with_name(paths.warehouse.name + ".rollback.tmp")
+        shutil.copy2(paths.previous, tmp)
+        os.replace(tmp, paths.warehouse)
+        entry = {"run_id": rollback_id, "status": "rolled_back", "started_at": _now(), "seconds": 0,
+                 "failed_stage": None, "notices": 1}
+        _append_jsonl(paths.runs / "runs.jsonl", entry)
+    return {**entry, "kept_as": str(rolled_back)}
 
 
 def diff_columns(old: dict[str, str], new: dict[str, str]) -> dict[str, list[str]]:
