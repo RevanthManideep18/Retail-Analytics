@@ -54,7 +54,7 @@ KNOWN_GAPS = [
     "**Performance regressions.** `benchmark` measures but doesn't fail on a slowdown; there's no threshold.",
     "**The scheduler.** Nothing tests how `run` is called (cron, alerts on exit codes).",
     "**Four of the eight drills (D1, D2, D4, D7) run only via `drill`**, not in the default test suite, to keep "
-    "it near two minutes; D3, D5, D6 and D8 are in it.",
+    "the suite at a few minutes; D3, D5, D6 and D8 are in it.",
 ]
 
 

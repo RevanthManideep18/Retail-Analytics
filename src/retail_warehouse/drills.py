@@ -77,7 +77,7 @@ class Sandbox:
             (folder / filename).write_bytes(content)
 
     def run(self, **kwargs) -> RunRecord:
-        return Runner(self.paths, backoff_seconds=0, sleep=lambda _: None, **kwargs).run()
+        return Runner(self.paths, backoff_seconds=0, sleep=lambda _: None, settle_seconds=0, **kwargs).run()
 
     def net_sales(self) -> Decimal:
         con = duckdb.connect(str(self.paths.warehouse), read_only=True)

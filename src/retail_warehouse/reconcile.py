@@ -75,6 +75,18 @@ def reconcile(raw_root: Path, staging_root: Path, current_root: Path, warehouse_
     ]
     raw_rows = sum(r["row_count"] for r in files)
     rec.steps.append(Step("raw records", raw_rows, None, f"{len(files)} accepted sales file(s)"))
+    # Every total can reconcile and still mean nothing: invented rows mixed
+    # with real ones. Block publishing (Milestone 9 review: reconciling
+    # numbers don't prove an output is safe to publish).
+    kinds: dict[bool, set[str]] = {}
+    for r in files:
+        kinds.setdefault(bool(r.get("source_synthetic")), set()).add(r["source_name"])
+    rec.check(
+        "sales rows all synthetic or all real", len(kinds) <= 1,
+        "one kind: " + ("synthetic" if True in kinds else "real" if kinds else "no files") if len(kinds) <= 1
+        else f"synthetic ({', '.join(sorted(kinds[True]))}) and real ({', '.join(sorted(kinds[False]))}) sales are "
+             "mixed: the totals mean nothing (use separate data folders; see runbook A8)",
+    )
 
     con = duckdb.connect()  # in-memory; reads files directly
     try:

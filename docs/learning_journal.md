@@ -281,6 +281,20 @@ All results are from real runs. Environment: macOS 27.0.1, Apple M5, 16 GB RAM (
 
 **Result:** 123 tests passed (11 new).
 
+**Review (learner's answers, given after Milestone 10):**
+
+- *Retry or not:* (a) a locked warehouse file: retry, since the lock may clear when the query closes; fail and alert after the allowed attempts. (b) `unique line_key` fails: don't retry; the same input still has duplicate keys, and the data or transformation needs fixing. (c) Disk full: don't retry automatically; retry only after space is cleared or added. (d) A half-written source file: a retry might work once the copy finishes, but the inbox shouldn't see it early: copy to a staging location or temporary name, then atomically rename it into the watched inbox; a separate ready marker also works. Correct on all four.
+  - Mentor note on (c): the runner already treats `OSError` as permanent, as answered. One way to fill the disk is self-inflicted: failed candidates accumulate in `data/warehouse/candidates/` (ADR 0013 consequences). A retention rule would remove that cause.
+  - Mentor note on (d): `fetch-uci` already does this (it writes `.csv.tmp`, then renames), and the runner only picks up `*.csv`, so the convention works today. But nothing stops an outside copier writing `file.csv` directly. The worst case isn't a malformed last row (rejected as `wrong_field_count`) but a row cut inside a number: `12` becomes `1`, a *valid but wrong* row. Defences, from weakest to strongest: skip files modified in the last N seconds; a ready marker; the source's own row count and checksum (the learner's Milestone 8 answer), which also prove the file is complete.
+- *Needs attention vs failed:* (a) block despite reconciling: a breaking mart schema change makes the output unusable for consumers even if every total matches. (b) publish despite a clear problem: unclassified codes below the 1% threshold, flagged for attention. (c) Block when the problem makes the output unsafe, invalid or incompatible to publish; allow publishing when the issue is bounded and the output stays usable, while clearly flagging it. Numeric reconciliation alone doesn't establish that an output is safe. Correct; the last sentence is the key insight.
+  - Mentor note: another example of (a) that we currently *don't* block: synthetic and real rows mixed in one warehouse. Every total reconciles, the report only shows a warning banner, and the numbers mean nothing. Others: a time-zone bug that moves every sale by an hour (totals match, daily figures are wrong), or test data loaded into production.
+  - Mentor note on (c): blocking isn't free either: readers keep the previous build, which is stale. So the question is relative: **is the new build worse for a reader than the one already published?** Bounded and labelled problems (a pending backfill, a small unclassified amount) make it better than stale; unusable or misleading output makes it worse.
+- **Changed as a result** (ADR 0013, revised):
+  - The inbox leaves files changed in the last 60 seconds for the next run (`--settle-seconds`, `still_arriving` metric) and ignores dotfiles; writers copy to a temporary name and rename. Runbook A9.
+  - Synthetic and real sales rows mixed in one warehouse now fail reconciliation, so nothing is published (runbook A8); before, only the report's banner warned.
+  - Failed candidates are pruned to the newest 3 at the end of every run.
+  - Noted, not built: there's no way to retract a raw ingestion, so recovering from a mixed load means rebuilding that data folder from its source files.
+
 ## Milestone 10: operations: drills, runbook, benchmark, lineage, test report, real data (2026-12-01)
 
 **Decisions** (ADR 0014)

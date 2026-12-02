@@ -32,7 +32,7 @@ cp data/fixtures/customer_changes_synthetic_0*_v1.csv data/inbox/customer_change
 .venv/bin/python -m retail_warehouse run-status   # stages, timings and metrics of the latest run
 ```
 
-`run` ingests the inbox, stages, rebuilds the current layer (`--incremental` uses the watermark instead), builds a **candidate** warehouse with dbt, reconciles it, notes past months whose totals changed, checks for breaking schema changes, and only then swaps it in as `data/warehouse/retail.duckdb`. A failed run leaves the last good warehouse in place. Transient errors are retried; everything else fails at once. See [ADR 0013](docs/adr/0013-runner-and-safe-publish.md).
+Copy files into the inbox under a temporary name and rename them to `*.csv` when complete; a file changed in the last 60 seconds is left for the next run (`--settle-seconds`). `run` ingests the inbox, stages, rebuilds the current layer (`--incremental` uses the watermark instead), builds a **candidate** warehouse with dbt, reconciles it, notes past months whose totals changed, checks for breaking schema changes, and only then swaps it in as `data/warehouse/retail.duckdb`. A failed run leaves the last good warehouse in place. Transient errors are retried; everything else fails at once. See [ADR 0013](docs/adr/0013-runner-and-safe-publish.md).
 
 ## Commands
 

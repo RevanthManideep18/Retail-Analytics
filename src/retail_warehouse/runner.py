@@ -55,6 +55,8 @@ from retail_warehouse.staging_store import peak_rss_mb, stage_pending
 
 STAGES = ["ingest", "stage", "refresh_current", "dbt_build", "reconcile", "restatement_check", "schema_check",
           "publish", "report"]
+DEFAULT_SETTLE_SECONDS = 60  # an inbox file changed more recently than this may still be arriving
+KEEP_FAILED_CANDIDATES = 3   # newest failed candidates kept for debugging; older ones are deleted
 PUBLIC_SCHEMA = "main_marts"  # what people query: breaking changes here block publishing
 CHECKED_SCHEMAS = ("main_staging", "main_warehouse", "main_marts")
 
@@ -115,6 +117,7 @@ class RunRecord:
     seconds: float | None = None
     stages: list[StageRecord] = field(default_factory=list)
     notices: list[str] = field(default_factory=list)
+    pruned_candidates: list[str] = field(default_factory=list)
 
     @property
     def exit_code(self) -> int:
@@ -192,6 +195,8 @@ class Runner:
         refresh_mode: str = "full",
         lookback_days: int = 7,
         sleep: Callable[[float], None] = time.sleep,
+        settle_seconds: float = DEFAULT_SETTLE_SECONDS,
+        keep_failed_candidates: int = KEEP_FAILED_CANDIDATES,
     ):
         # Absolute paths: dbt resolves a relative --target-path against ITS
         # project folder, not ours (found running with --runs-root data/uci/runs).
@@ -207,6 +212,8 @@ class Runner:
         self.refresh_mode = refresh_mode
         self.lookback_days = lookback_days
         self.sleep = sleep
+        self.settle_seconds = settle_seconds
+        self.keep_failed_candidates = keep_failed_candidates
 
     # ── orchestration ──────────────────────────────────────────────────────
     def run(self) -> RunRecord:
@@ -232,6 +239,7 @@ class Runner:
                 failed = not self._run_stage(record, stage)
                 self._save(record)
             record.status = "failed" if failed else ("needs_attention" if record.notices else "succeeded")
+            record.pruned_candidates = self._prune_candidates()
             record.ended_at = _now()
             record.seconds = round(time.perf_counter() - started, 3)
             self._save(record)
@@ -264,6 +272,24 @@ class Runner:
         stage.metrics["peak_rss_mb"] = round(peak_rss_mb(), 1)
         return stage.status == "succeeded"
 
+    def _prune_candidates(self) -> list[str]:
+        """Delete all but the newest failed candidates (Milestone 9 review).
+
+        A successful candidate becomes the warehouse; a failed one is kept for
+        debugging. Without a limit, repeated failures fill the disk, which
+        then makes every run fail: a self-inflicted outage.
+        """
+        folder = self.paths.warehouse.parent / "candidates"
+        if not folder.exists():
+            return []
+        failed = sorted(folder.glob("*.duckdb"), key=lambda p: p.stat().st_mtime, reverse=True)
+        pruned = []
+        for old in failed[self.keep_failed_candidates:]:
+            old.unlink(missing_ok=True)
+            Path(str(old) + ".wal").unlink(missing_ok=True)
+            pruned.append(old.name)
+        return pruned
+
     def _save(self, record: RunRecord) -> None:
         _write_json(self.run_dir / "run.json", asdict(record))
 
@@ -273,6 +299,7 @@ class Runner:
             "seconds": record.seconds, "failed_stage": next(
                 (s.name for s in record.stages if s.status == "failed"), None),
             "notices": len(record.notices),
+            "pruned_candidates": len(record.pruned_candidates),
         })
         for s in record.stages:
             if s.status in {"succeeded", "failed"}:
@@ -288,6 +315,16 @@ class Runner:
             return {"files": 0}
         for source_dir in sorted(p for p in self.paths.inbox.iterdir() if p.is_dir() and not p.name.startswith("_")):
             for path in sorted(source_dir.glob("*.csv")):
+                # A file still being copied could be cut inside a number ("12"
+                # read as "1": valid but wrong). Writers should copy to a temp
+                # name and rename (only *.csv is read); as a second defence,
+                # skip files changed in the last settle_seconds: the next run
+                # picks them up (Milestone 9 review).
+                if path.name.startswith("."):
+                    continue
+                if time.time() - path.stat().st_mtime < self.settle_seconds:
+                    counts["still_arriving"] += 1
+                    continue
                 result = ingest_file(path, source_dir.name, self.paths.raw, self.paths.contracts)
                 counts[result["status"]] += 1
                 if result["status"].startswith("rejected"):

@@ -44,7 +44,9 @@ from retail_warehouse.current import (
 from retail_warehouse.dbt_runner import run_dbt
 from retail_warehouse.reconcile import format_reconciliation, reconcile
 from retail_warehouse.report import write_report
-from retail_warehouse.runner import Paths, Runner, RunLocked, StageFailed, format_run, rollback
+from retail_warehouse.runner import (
+    DEFAULT_SETTLE_SECONDS, Paths, Runner, RunLocked, StageFailed, format_run, rollback,
+)
 from retail_warehouse.ingest import IngestionError, Manifest, ingest_file, verify_raw
 from retail_warehouse.stage import (
     StagingContract,
@@ -247,6 +249,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     runner = Runner(
         paths, max_attempts=args.max_attempts, allow_schema_change=args.allow_schema_change,
         refresh_mode="incremental" if args.incremental else "full", lookback_days=args.lookback_days,
+        settle_seconds=args.settle_seconds,
     )
     try:
         record = runner.run()
@@ -499,6 +502,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--report-out", type=Path, default=REPORT_PATH)
     run.add_argument("--allow-schema-change", action="store_true", help="publish even if public mart columns are removed or retyped")
     run.add_argument("--max-attempts", type=int, default=3, help="per stage, for transient errors only")
+    run.add_argument("--settle-seconds", type=float, default=DEFAULT_SETTLE_SECONDS,
+                     help="skip inbox files changed more recently than this (may still be arriving)")
     run.add_argument("--incremental", action="store_true",
                      help="refresh the current layer from the watermark instead of rebuilding it (ADR 0015)")
     run.add_argument("--lookback-days", type=int, default=DEFAULT_LOOKBACK_DAYS, help="with --incremental")

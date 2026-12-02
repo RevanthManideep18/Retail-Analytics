@@ -44,11 +44,18 @@ Run IDs are `run_<UTC time>_<4 hex>`. `runs` and `run-status [RUN_ID]` read them
   - *Milestone 10 review (ADR 0015):* `refresh_current` now rebuilds in full by default (`--incremental` keeps the watermark), and a new `restatement_check` stage notes any past month whose totals changed.
   - *Milestone 10:* taking over a stale lock is now a notice (needs attention). An unreadable published warehouse no longer blocks publishing, and `rollback` restores the previous build (ADR 0014).
 
+## Revised after review (the learner's Milestone 9 answers)
+
+- **The inbox waits for files to settle.** A file changed in the last `--settle-seconds` (default 60) is left for the next run (`still_arriving` in the ingest metrics); dotfiles are ignored. Writers copy to a temporary name and rename, since only `*.csv` is read. A file cut off mid-copy can hold a row cut inside a number ("12" read as "1"): valid, wrong, and invisible to every check. The strongest defence is still a row count and checksum from the source (Milestone 8 review).
+- **Synthetic and real sales mixed block publishing** (a reconciliation check, runbook A8). Every total can reconcile while the figures mean nothing; the report banner alone only warned.
+- **Failed candidates are pruned:** the newest 3 are kept for debugging, older ones deleted at the end of every run (`pruned_candidates` in the run record). Unbounded failed candidates could fill the disk, and a full disk fails every run.
+- *The principle behind "needs attention" vs "failed",* in the learner's words: block when the output is unsafe, invalid or incompatible; publish when the issue is bounded, the output still usable, and the problem clearly flagged. Put relatively: **is the new build worse for a reader than the one already published?**
+
 ## Consequences
 
 - Measured 2026-12-01 on the real data: a run takes 4.8 s; `dbt_build` is 4.6 s of it, mostly dbt's startup. Child peak memory ≈ 279 MiB.
 - Building a fresh candidate each run also keeps the file compact: 2.6 MB, against 5.3 MB for the file dbt had rebuilt in place many times.
 - Staging views in the warehouse still read Parquet at query time, so they aren't a snapshot; the tables (warehouse, marts) are.
 - The runner rebuilds the warehouse even when nothing changed. That's simple and always correct at 5 s; skipping unchanged runs would need to track the dbt project's version too.
-- Failed candidates accumulate in `candidates/` until removed by hand. A retention rule would be needed for a long-running deployment.
+- Failed candidates accumulate in `candidates/` until removed by hand. A retention rule would be needed for a long-running deployment. *(Added after review: the newest 3 are kept.)*
 - Still one machine and one process at a time; a scheduler (cron, or a real orchestrator) would call `run`, and use its exit code to alert.

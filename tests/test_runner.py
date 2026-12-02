@@ -47,6 +47,7 @@ def sha(path: Path) -> str:
 
 
 def runner(base: Path, **kwargs) -> Runner:
+    kwargs.setdefault("settle_seconds", 0)  # tests write files and run at once
     return Runner(make_paths(base), backoff_seconds=0, sleep=lambda _: None, **kwargs)
 
 
@@ -118,7 +119,7 @@ def test_transient_errors_are_retried_with_backoff(base, monkeypatch):
         return original(self, record)
 
     monkeypatch.setattr(Runner, "_stage_refresh_current", flaky)
-    r = Runner(make_paths(base), backoff_seconds=0.5, sleep=delays.append)
+    r = Runner(make_paths(base), backoff_seconds=0.5, sleep=delays.append, settle_seconds=0)
     record = r.run()
     assert record.status == "succeeded"
     assert stage(record, "refresh_current").attempts == 3
@@ -257,7 +258,7 @@ def test_relative_paths_still_put_dbt_results_in_the_run_folder(tmp_path, monkey
     drop(tmp_path, "online_retail_synthetic", fixtures.delivery_filename("01"))
     relative = Paths(**{k: (Path(v).relative_to(tmp_path) if Path(v).is_relative_to(tmp_path) else v)
                         for k, v in vars(make_paths(tmp_path)).items()})
-    record = Runner(relative, backoff_seconds=0, sleep=lambda _: None).run()
+    record = Runner(relative, backoff_seconds=0, sleep=lambda _: None, settle_seconds=0).run()
     assert stage(record, "dbt_build").metrics.get("dbt_pass", 0) > 0  # run_results.json was found
     assert (tmp_path / "runs" / record.run_id / "dbt_target" / "run_results.json").exists()
 
@@ -335,3 +336,46 @@ def test_material_unclassified_lines_block_publishing(base):
     assert record.status == "failed" and stage(record, "reconcile").status == "failed"
     assert "unclassified lines within materiality" in stage(record, "reconcile").error
     assert sha(paths.warehouse) == before  # £500 unknown vs £125 limit: the headline can't be trusted
+
+
+def test_a_file_still_arriving_is_left_for_the_next_run(base):
+    # Milestone 9 review: a half-copied file could be cut inside a number.
+    import os
+    import time
+    paths = make_paths(base)
+    drop(base, "online_retail_synthetic", fixtures.delivery_filename("01"))
+    waiting = paths.inbox / "online_retail_synthetic" / fixtures.delivery_filename("01")
+    first = runner(base, settle_seconds=60).run()
+    metrics = stage(first, "ingest").metrics
+    assert (metrics["still_arriving"], metrics.get("accepted", 0)) == (1, 0)
+    assert waiting.exists()  # untouched: not ingested, not moved
+    old = time.time() - 120
+    os.utime(waiting, (old, old))  # the copy finished two minutes ago
+    second = runner(base, settle_seconds=60).run()
+    assert stage(second, "ingest").metrics["accepted"] == 1 and not waiting.exists()
+
+
+def test_only_the_newest_failed_candidates_are_kept(base):
+    import os
+    folder = make_paths(base).warehouse.parent / "candidates"
+    for age in range(5):  # five failed runs, oldest last
+        old = folder / f"run_old_{age}.duckdb"
+        old.write_bytes(b"failed candidate")
+        os.utime(old, (1_000_000 - age, 1_000_000 - age))
+    record = runner(base).run()
+    assert record.status == "succeeded"  # its own candidate became the warehouse
+    assert sorted(p.name for p in folder.iterdir()) == ["run_old_0.duckdb", "run_old_1.duckdb", "run_old_2.duckdb"]
+    assert sorted(record.pruned_candidates) == ["run_old_3.duckdb", "run_old_4.duckdb"]
+
+
+def test_mixed_synthetic_and_real_sales_block_publishing(base):
+    # Every total reconciles; the numbers still mean nothing.
+    paths = make_paths(base)
+    before = sha(paths.warehouse)
+    drop(base, "uci_online_retail", "looks_real.csv", _csv([
+        "536999,85123A,WHITE HANGING HEART T-LIGHT HOLDER,6,2011-11-03 08:26:00,2.55,17850,United Kingdom",
+    ]))
+    record = runner(base).run()
+    assert stage(record, "reconcile").status == "failed"
+    assert "synthetic (online_retail_synthetic) and real (uci_online_retail) sales are mixed" in stage(record, "reconcile").error
+    assert sha(paths.warehouse) == before

@@ -32,6 +32,8 @@ All commands assume `rw() { .venv/bin/python -m retail_warehouse "$@"; }`.
 | `schema_check` failed: `breaking change to public mart columns` | [A5](#a5) |
 | notice: `past months restated: ...` | [A6](#a6) |
 | notice: `unclassified stock codes: ...`, or `reconcile` failed: `unclassified lines within materiality` | [A7](#a7) |
+| `reconcile` failed: `synthetic (...) and real (...) sales are mixed` | [A8](#a8) |
+| a file stays in the inbox; `ingest` shows `still_arriving=1` | [A9](#a9) |
 
 ---
 
@@ -70,7 +72,7 @@ All commands assume `rw() { .venv/bin/python -m retail_warehouse "$@"; }`.
 - **Fix:**
   1. `rw run-status <dead run_id>`: which stage was running? `dbt.log` if it was dbt.
   2. Find the cause: killed by memory pressure? machine restart? (macOS: Console; Linux: `dmesg`).
-  3. Delete its leftovers: `data/warehouse/candidates/<dead run_id>.duckdb`, `data/staging/_tmp/*`, `data/current/_tmp/*`.
+  3. Delete its leftovers: `data/staging/_tmp/*`, `data/current/_tmp/*`. Old candidates are deleted automatically (the newest 3 failed ones are kept for debugging).
 - **Check:** the run that took over published; the next run succeeds without notices.
 
 <a id="d5"></a>
@@ -157,3 +159,19 @@ All commands assume `rw() { .venv/bin/python -m retail_warehouse "$@"; }`.
 - **Why it's not in net sales:** a code that is neither a standard product code nor in the reference is never guessed. It's kept out of net sales and listed in `main_warehouse.unclassified_stock_codes` (description, lines, amount, first and last seen).
 - **Fix:** decide what the code is, with the data or finance owner, and add one row to `dbt/seeds/stock_code_reference.csv`: code, `exact` or `prefix`, line type, **reason**. Commit it (the decision is reviewed in git), then `rw run`.
 - **Check:** the notice is gone; the code appears in the report's non-product list with its line type. Expect a restatement notice ([A6](#a6)) for past months that contained it.
+
+<a id="a8"></a>
+## A8 · Synthetic and real sales mixed
+
+- **You see:** exit `1` at `reconcile`: `synthetic (online_retail_synthetic) and real (uci_online_retail) sales are mixed`. Nothing was published.
+- **Why it blocks although every total reconciles:** invented rows added to real ones make every figure meaningless. Reconciling numbers don't prove an output is safe to publish (Milestone 9 review).
+- **Fix:** real data belongs in its own folders (`fetch-uci` writes to `data/uci/inbox`; run with the `data/uci/...` roots from the README).
+  - The raw layer never deletes or edits a stored file, and there is no "retract an ingestion" command yet. So the clean recovery is to rebuild the affected data folder from its source files without the stray one: move `data/raw`, `data/staging`, `data/current` aside, drop the right files in the inbox, and `rw run`.
+- **Check:** the run succeeds; the report's banner names one kind of source.
+
+<a id="a9"></a>
+## A9 · A file waits in the inbox
+
+- **You see:** the file is still in `data/inbox/<source>/`; `ingest` shows `still_arriving=1`.
+- **Why:** it changed less than `--settle-seconds` (60) ago, so it may still be copying. A file cut off mid-copy can contain a row cut inside a number (`12` read as `1`): valid but wrong.
+- **Fix:** nothing; the next run takes it. Writers should copy to a temporary name (anything not ending in `.csv`, e.g. `file.csv.tmp`) and rename when done; only `*.csv` is read, and files starting with `.` are ignored.

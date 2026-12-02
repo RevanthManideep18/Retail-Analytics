@@ -120,3 +120,7 @@ Terms are added when a milestone first uses them.
 | **Unclassified** | A code nobody has decided about yet: kept out of the headline measure and listed for review, never guessed. | M10 |
 | **Materiality** | The size above which an error changes a decision. Here: unclassified lines above 1% of net sales fail the run. | M10 |
 | **Restatement** | A change to figures already published for a past period. Shown with before and after, not applied silently. | M10 |
+| **Settle time** | How long a file must stay unchanged before it's read, so a file still being copied isn't picked up half-written. | M9 review |
+| **Write then rename** | Writing to a temporary name and renaming when complete: readers see the whole file or none of it. | M3, M9 review |
+| **Ready marker** | A separate empty file the sender writes last, meaning "the data file is complete". | M9 review |
+| **Retention rule** | How many old copies (here: failed candidates) to keep before deleting, so debugging leftovers can't fill the disk. | M9 review |

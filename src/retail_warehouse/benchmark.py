@@ -163,7 +163,7 @@ def benchmark(rows: int, contracts: Path, fixture_dir: Path, workdir: Path | Non
         for name in fixtures.CUSTOMER_CHANGES:
             filename = fixtures.customer_changes_filename(name)
             shutil.copy(fixture_dir / filename, paths.inbox / "customer_changes_synthetic" / filename)
-        initial = Runner(paths, backoff_seconds=0).run()
+        initial = Runner(paths, backoff_seconds=0, settle_seconds=0).run()
         if initial.status == "failed":
             raise RuntimeError(f"initial run failed: {[s.error for s in initial.stages if s.error]}")
 
@@ -184,7 +184,7 @@ def benchmark(rows: int, contracts: Path, fixture_dir: Path, workdir: Path | Non
             peak = max(peak, result.peak_rss_mb)
         identical = _same_rows(work / "incremental" / "current", work / "full" / "current")
 
-        daily = Runner(_paths(work / "incremental", contracts), backoff_seconds=0).run()
+        daily = Runner(_paths(work / "incremental", contracts), backoff_seconds=0, settle_seconds=0).run()
         warehouse = _paths(work / "incremental", contracts).warehouse
         result = Result(
             rows=sum(1 for f in history for _ in f.open(encoding="utf-8")) - len(history),
