@@ -77,6 +77,7 @@ def build_report(
     raw_root: Path, staging_root: Path, current_root: Path, warehouse_path: Path
 ) -> tuple[str, Reconciliation]:
     rec = reconcile(raw_root, staging_root, current_root, warehouse_path)
+    retracted = [r for r in Manifest(raw_root / "manifest.jsonl").records() if r["status"] == "retracted"]
     state = RefreshState.load(current_root)
     if not warehouse_path.exists():
         return "# Retail sales report\n\n**Not available:** the warehouse hasn't been built (`dbt build`).\n", rec
@@ -228,6 +229,8 @@ def build_report(
             ["Unresolved corrections", ", ".join(u["invoice_no"] for u in state.unresolved_corrections)
              if state and state.unresolved_corrections else "none"],
             ["Pending backfill", ", ".join(state.pending_backfill) if state and state.pending_backfill else "none"],
+            ["Retracted ingestions (raw bytes kept, not used)", "; ".join(
+                f"{x['original_filename']} ({x['retraction_reason']})" for x in retracted) or "none"],
             ["Unclassified stock codes (kept out of net sales)",
              "; ".join(f"{c} ({d or 'no description'}) {n} line(s) {gbp(a)}" for c, d, n, a in unclassified)
              + " — classify in dbt/seeds/stock_code_reference.csv" if unclassified else "none"],

@@ -20,7 +20,8 @@ newer valid version arrives. Recomputed from the data on every run.
 Three refresh modes:
 
 - **full**: rebuild every month. Used on the first run and on request.
-- **incremental**: only when new staged files exist. Rebuild months from
+- **incremental**: only when new staged files exist (or a file used before
+  has been retracted: then a full rebuild, ADR 0018). Rebuild months from
   ``watermark - lookback_days`` (rounded down to the start of its month)
   onward. Changes the new files make in OLDER months are not rebuilt. They are
   recorded as *pending backfill*, so the limit of the watermark is visible
@@ -409,6 +410,10 @@ def refresh_current(
         processed = set(state.processed_files) if state else set()
         new_files = [sha for sha, _ in staged_files if sha not in processed]
         new_ingestions = [iid for sha, iid in staged_files if sha not in processed]
+        # A file this layer already used is gone (retracted, ADR 0018): its rows
+        # may sit in any month, so the watermark can't scope the fix. Rebuild.
+        if mode == "incremental" and processed - {sha for sha, _ in staged_files}:
+            mode = "full"
         _register_changes(con, new_files if mode != "backfill" else [])
 
         all_months = sorted(

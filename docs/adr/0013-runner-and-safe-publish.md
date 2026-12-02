@@ -49,6 +49,7 @@ Run IDs are `run_<UTC time>_<4 hex>`. `runs` and `run-status [RUN_ID]` read them
 - **The inbox waits for files to settle.** A file changed in the last `--settle-seconds` (default 60) is left for the next run (`still_arriving` in the ingest metrics); dotfiles are ignored. Writers copy to a temporary name and rename, since only `*.csv` is read. A file cut off mid-copy can hold a row cut inside a number ("12" read as "1"): valid, wrong, and invisible to every check. The strongest defence is still a row count and checksum from the source (Milestone 8 review).
 - **Synthetic and real sales mixed block publishing** (a reconciliation check, runbook A8). Every total can reconcile while the figures mean nothing; the report banner alone only warned.
 - **Failed candidates are pruned:** the newest 3 are kept for debugging, older ones deleted at the end of every run (`pruned_candidates` in the run record). Unbounded failed candidates could fill the disk, and a full disk fails every run.
+- *Later, ADR 0018:* `retract` takes an ingestion out of the pipeline (bytes kept), which replaces rebuilding a data folder after a mixed load.
 - *The principle behind "needs attention" vs "failed",* in the learner's words: block when the output is unsafe, invalid or incompatible; publish when the issue is bounded, the output still usable, and the problem clearly flagged. Put relatively: **is the new build worse for a reader than the one already published?**
 
 ## Consequences

@@ -232,7 +232,7 @@ run                     current layer rebuilt in FULL by default (--incremental 
 restatement_check       past months whose totals changed → notice with before/after, restatements.jsonl
 ```
 
-Full UCI dataset (ADR 0016): 541,909 rows in 27.6 s, 0 rejects, all lines £9,747,747.93 (matches the published total). Added: a `manual` line type (M, S), `is_reversed_order` (exact mirror cancellation within 60 minutes) with a second cancellation rate, `DCGS` → product. Staging works in chunks of 50,000 rows (ADR 0017): 1.25 GB → 641 MB peak for the full file, output byte-identical.
+Full UCI dataset (ADR 0016): 541,909 rows in 27.6 s, 0 rejects, all lines £9,747,747.93 (matches the published total). Added: a `manual` line type (M, S), `is_reversed_order` (exact mirror cancellation within 60 minutes) with a second cancellation rate, `DCGS` → product. Staging works in chunks of 50,000 rows (ADR 0017): 1.25 GB → 641 MB peak for the full file, output byte-identical. `retract` takes an ingestion out of use with a manifest line (ADR 0018); bytes are kept.
 
 ## Future production extensions (not implemented)
 

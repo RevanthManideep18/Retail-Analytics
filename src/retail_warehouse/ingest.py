@@ -14,6 +14,9 @@ Rules of the raw layer:
 5. A file whose header doesn't match any known contract version is still
    preserved (it's evidence), but marked "rejected_schema" so later stages
    skip it. Raw keeps everything; staging decides what is usable.
+6. A file ingested by mistake is *retracted* (ADR 0018), never deleted: a
+   retraction is one more manifest line naming the ingestion. Readers then
+   see that ingestion with status "retracted"; its bytes stay, verifiable.
 
 Values are not parsed here. Types and business rules belong to staging.
 """
@@ -123,16 +126,38 @@ def match_schema(
 
 
 class Manifest:
-    """Append-only JSON Lines file: one ingestion attempt per line."""
+    """Append-only JSON Lines file: one ingestion attempt per line, plus
+    retraction lines (``record_type: retraction``) that never rewrite one."""
 
     def __init__(self, path: Path):
         self.path = path
 
-    def records(self) -> list[dict[str, Any]]:
+    def _lines(self) -> list[dict[str, Any]]:
         if not self.path.exists():
             return []
         with self.path.open(encoding="utf-8") as handle:
             return [json.loads(line) for line in handle if line.strip()]
+
+    def retractions(self) -> list[dict[str, Any]]:
+        return [r for r in self._lines() if r.get("record_type") == "retraction"]
+
+    def records(self) -> list[dict[str, Any]]:
+        """Ingestion attempts, in order. A retracted one is reported with
+        status "retracted" (its original status and the retraction kept
+        alongside), so every reader that uses only "accepted" files skips it."""
+        lines = self._lines()
+        retracted = {r["retracts"]: r for r in lines if r.get("record_type") == "retraction"}
+        out = []
+        for r in lines:
+            if r.get("record_type") == "retraction":
+                continue
+            if r.get("ingestion_id") in retracted:
+                ret = retracted[r["ingestion_id"]]
+                r = {**r, "status": "retracted", "status_before_retraction": r["status"],
+                     "retraction_id": ret["retraction_id"], "retraction_reason": ret["reason"],
+                     "retracted_at_utc": ret["retracted_at_utc"]}
+            out.append(r)
+        return out
 
     def append(self, record: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -151,6 +176,41 @@ class Manifest:
             ):
                 return record
         return None
+
+
+def retract(raw_root: Path, ingestion_id: str, reason: str) -> dict[str, Any]:
+    """Append a retraction for an accepted ingestion. Nothing is deleted.
+
+    Only accepted files are used downstream, so only they can be retracted.
+    Identical bytes delivered again later are a duplicate of the retracted
+    ingestion, so they stay out too: the decision sticks.
+    """
+    if not reason.strip():
+        raise IngestionError("a retraction needs a reason")
+    manifest = Manifest(raw_root / "manifest.jsonl")
+    target = next((r for r in manifest.records() if r["ingestion_id"] == ingestion_id), None)
+    if target is None:
+        raise IngestionError(f"no ingestion {ingestion_id!r} in the manifest")
+    if target["status"] == "retracted":
+        raise IngestionError(f"{ingestion_id} was already retracted ({target['retraction_id']})")
+    if target["status"] != "accepted":
+        raise IngestionError(f"{ingestion_id} has status {target['status']!r}; only accepted ingestions are used, "
+                             "so only they can be retracted")
+    retracted_at = datetime.now(UTC)
+    record = {
+        "record_type": "retraction",
+        "retraction_id": f"ret_{retracted_at:%Y%m%dT%H%M%S%fZ}_{target['sha256'][:8]}",
+        "retracts": ingestion_id,
+        "status": "retraction",
+        "source_name": target["source_name"],
+        "contract": target["contract"],
+        "sha256": target["sha256"],
+        "original_filename": target["original_filename"],
+        "reason": reason.strip(),
+        "retracted_at_utc": retracted_at.isoformat(),
+    }
+    manifest.append(record)
+    return record
 
 
 def _copy_immutably(source: Path, destination: Path, expected_sha256: str) -> None:

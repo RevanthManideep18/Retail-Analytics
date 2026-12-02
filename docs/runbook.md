@@ -34,6 +34,8 @@ All commands assume `rw() { .venv/bin/python -m retail_warehouse "$@"; }`.
 | notice: `unclassified stock codes: ...`, or `reconcile` failed: `unclassified lines within materiality` | [A7](#a7) |
 | `reconcile` failed: `synthetic (...) and real (...) sales are mixed` | [A8](#a8) |
 | a file stays in the inbox; `ingest` shows `still_arriving=1` | [A9](#a9) |
+| a file should never have been ingested (wrong source, test data, sent by mistake) | [A10](#a10) |
+| notice: `... is identical to retracted ingestion ...` | [A10](#a10) |
 
 ---
 
@@ -165,8 +167,11 @@ All commands assume `rw() { .venv/bin/python -m retail_warehouse "$@"; }`.
 
 - **You see:** exit `1` at `reconcile`: `synthetic (online_retail_synthetic) and real (uci_online_retail) sales are mixed`. Nothing was published.
 - **Why it blocks although every total reconciles:** invented rows added to real ones make every figure meaningless. Reconciling numbers don't prove an output is safe to publish (Milestone 9 review).
-- **Fix:** real data belongs in its own folders (`fetch-uci` writes to `data/uci/inbox`; run with the `data/uci/...` roots from the README).
-  - The raw layer never deletes or edits a stored file, and there is no "retract an ingestion" command yet. So the clean recovery is to rebuild the affected data folder from its source files without the stray one: move `data/raw`, `data/staging`, `data/current` aside, drop the right files in the inbox, and `rw run`.
+- **Fix:** take the stray file out, then put it where it belongs.
+  1. `rw manifest --ids` to find its ingestion ID.
+  2. `rw retract <ingestion_id> --reason "real data in the synthetic folder"` (the bytes stay in raw; see [A10](#a10)).
+  3. `rw run`.
+  4. Real data belongs in its own folders (`fetch-uci` writes to `data/uci/inbox`; run with the `data/uci/...` roots from the README).
 - **Check:** the run succeeds; the report's banner names one kind of source.
 
 <a id="a9"></a>
@@ -175,3 +180,14 @@ All commands assume `rw() { .venv/bin/python -m retail_warehouse "$@"; }`.
 - **You see:** the file is still in `data/inbox/<source>/`; `ingest` shows `still_arriving=1`.
 - **Why:** it changed less than `--settle-seconds` (60) ago, so it may still be copying. A file cut off mid-copy can contain a row cut inside a number (`12` read as `1`): valid but wrong.
 - **Fix:** nothing; the next run takes it. Writers should copy to a temporary name (anything not ending in `.csv`, e.g. `file.csv.tmp`) and rename when done; only `*.csv` is read, and files starting with `.` are ignored.
+
+<a id="a10"></a>
+## A10 · Retract an ingestion
+
+- **When:** a file was ingested that should never be used: the wrong source, test data, a file sent by mistake, or one the source withdraws. Not for *corrections*: a corrected file supersedes the old invoices by itself (ADR 0008).
+- **Do:**
+  1. `rw manifest --ids` to find the ingestion ID.
+  2. `rw retract <ingestion_id> --reason "<why>"`. It takes the run lock, appends a retraction to the manifest, and removes the file's staging parts.
+  3. `rw run`. It rebuilds the current layer and the warehouse without the file. Expect a restatement notice ([A6](#a6)) naming the past months that change; tell the report owners.
+- **What stays:** the raw bytes (still verified by `rw verify-raw`) and the original manifest line. `rw manifest` shows the ingestion as `retracted` with its reason, and the report lists it under data quality.
+- **It sticks:** identical bytes delivered again are a duplicate of the retracted ingestion and stay out (the run notes it). To use the data after all, the source sends a corrected file (different bytes). There is no un-retract command.

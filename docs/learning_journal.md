@@ -293,7 +293,7 @@ All results are from real runs. Environment: macOS 27.0.1, Apple M5, 16 GB RAM (
   - The inbox leaves files changed in the last 60 seconds for the next run (`--settle-seconds`, `still_arriving` metric) and ignores dotfiles; writers copy to a temporary name and rename. Runbook A9.
   - Synthetic and real sales rows mixed in one warehouse now fail reconciliation, so nothing is published (runbook A8); before, only the report's banner warned.
   - Failed candidates are pruned to the newest 3 at the end of every run.
-  - Noted, not built: there's no way to retract a raw ingestion, so recovering from a mixed load means rebuilding that data folder from its source files.
+  - Noted, not built: there's no way to retract a raw ingestion, so recovering from a mixed load means rebuilding that data folder from its source files. *(Built later: `retract`, ADR 0018.)*
 
 ## Milestone 10: operations: drills, runbook, benchmark, lineage, test report, real data (2026-12-01)
 
@@ -368,3 +368,14 @@ All results are from real runs. Environment: macOS 27.0.1, Apple M5, 16 GB RAM (
 - **Output byte-identical** to before: all 14 Parquet files have the same SHA-256. A test requires identical files for chunk sizes 1, 7 and 50,000; size 1 splits invoice 900002's three repeated lines across chunks, so their keys (…|1, …|2, …|3) prove the counter carries over.
 - What still grows with file size: DuckDB's copy of the rows (capped by its memory limit; it spills to disk) and the line-key counter.
 - A small trap avoided: Python held a reference to the first chunk for the whole loop, so one extra chunk would have stayed in memory.
+
+## Retracting a raw ingestion (2026-12-01)
+
+**Decision** (ADR 0018): `retract <ingestion_id> --reason "..."` appends a retraction line to the manifest; nothing is deleted. `Manifest.records()` reports the ingestion as `retracted`, so every reader that uses only accepted files skips it with no change of its own; dbt's customer-feed model excludes it too. The file's staging parts are removed, and the next run rebuilds without it. Identical bytes delivered again stay out.
+
+**What we saw**
+
+- A retracted delivery: net sales returned exactly to their value before it arrived; the restatement check named October; the report listed the retraction and its reason; `verify-raw` still verified the bytes.
+- The mixed synthetic/real load from runbook A8 now recovers with one command, and that recovery is a test.
+- Incremental mode needed one change: a processed file that disappears forces a full rebuild, since its rows could be in any month.
+- **dbt-duckdb gotcha:** `external_location` is run through Python's `str.format`, so a DuckDB struct literal `{ingestion_id: 'VARCHAR', ...}` raised `KeyError: 'ingestion_id'`. `struct_pack(ingestion_id := 'VARCHAR', ...)` says the same without braces.

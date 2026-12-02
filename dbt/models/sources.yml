@@ -40,10 +40,18 @@ sources:
       `accepted`: a file rejected for its schema is stored in the same place.
     tables:
       - name: manifest
-        description: One line per ingestion attempt (data/raw/manifest.jsonl).
+        description: >
+          One line per ingestion attempt (data/raw/manifest.jsonl), plus retraction
+          lines (status 'retraction', retracts = the ingestion_id). Columns are listed
+          explicitly, so the retracts column exists before the first retraction (ADR 0018).
+          struct_pack, not a {...} literal: dbt-duckdb fills {name} placeholders in
+          external_location, so braces raised KeyError 'ingestion_id'.
         meta:
           external_location: >-
-            read_json('{{ env_var('RW_RAW_ROOT') }}/manifest.jsonl', format = 'newline_delimited')
+            read_json('{{ env_var('RW_RAW_ROOT') }}/manifest.jsonl', format = 'newline_delimited',
+            columns = struct_pack(ingestion_id := 'VARCHAR', ingested_at_utc := 'VARCHAR',
+                                  source_name := 'VARCHAR', status := 'VARCHAR', sha256 := 'VARCHAR',
+                                  stored_path := 'VARCHAR', retracts := 'VARCHAR'))
       - name: customer_changes
         description: Every stored customer-change CSV, all values as text, with its file path.
         meta:

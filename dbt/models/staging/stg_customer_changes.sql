@@ -11,6 +11,11 @@ with manifest as (
     from {{ source('raw', 'manifest') }}
     where source_name = 'customer_changes_synthetic'
       and status = 'accepted'
+      -- a retracted file is out (ADR 0018); its bytes stay in raw
+      and ingestion_id not in (
+          select retracts from {{ source('raw', 'manifest') }}
+          where status = 'retraction' and retracts is not null
+      )
 ),
 
 raw_rows as (

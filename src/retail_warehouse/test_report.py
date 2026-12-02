@@ -30,6 +30,7 @@ AREAS = {
     "test_runner": "M9 · runner, retries, safe publish, schema checks, lock",
     "test_drills": "M10 · incident drills, rollback",
     "test_lineage": "M10 · generated lineage",
+    "test_retract": "M10+ · retracting a raw ingestion",
     "test_test_report": "M10 · this report",
     "test_uci": "M10 · real-data conversion (offline, a handmade workbook), source banner",
 }

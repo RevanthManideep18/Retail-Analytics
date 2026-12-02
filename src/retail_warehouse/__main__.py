@@ -15,6 +15,7 @@
     python -m retail_warehouse runs                              # recent runs
     python -m retail_warehouse run-status [RUN_ID]               # stages of one run
     python -m retail_warehouse rollback                          # put the previous build back
+    python -m retail_warehouse retract ING_ID --reason "..."     # take an ingestion out (bytes kept)
     python -m retail_warehouse drill [--only D5]                 # incident drills in a sandbox
     python -m retail_warehouse benchmark [--rows N ...]          # incremental vs full, by data size
     python -m retail_warehouse lineage [--out docs/lineage.md]   # tables and net sales, source to report
@@ -45,7 +46,7 @@ from retail_warehouse.dbt_runner import run_dbt
 from retail_warehouse.reconcile import format_reconciliation, reconcile
 from retail_warehouse.report import write_report
 from retail_warehouse.runner import (
-    DEFAULT_SETTLE_SECONDS, Paths, Runner, RunLocked, StageFailed, format_run, rollback,
+    DEFAULT_SETTLE_SECONDS, Paths, Runner, RunLocked, StageFailed, format_run, retract_ingestion, rollback,
 )
 from retail_warehouse.ingest import IngestionError, Manifest, ingest_file, verify_raw
 from retail_warehouse.stage import (
@@ -272,6 +273,22 @@ def cmd_rollback(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_retract(args: argparse.Namespace) -> int:
+    try:
+        result = retract_ingestion(_paths(args), args.ingestion_id, args.reason)
+    except (RunLocked, IngestionError) as error:
+        logger.error("Not retracted: %s", error)
+        return 1
+    print(f"{result['retraction_id']}: {args.ingestion_id} ({result['original_filename']}) retracted")
+    print(f"  reason: {result['reason']}")
+    print("  the raw bytes are kept; the manifest now lists it as 'retracted'")
+    for path in result["staging_removed"]:
+        print(f"  removed staging {path}")
+    print("next: `run` rebuilds the current layer and the warehouse without it "
+          "(the restatement check will name the past months that change)")
+    return 0
+
+
 def cmd_drill(args: argparse.Namespace) -> int:
     from datetime import UTC, datetime
 
@@ -452,7 +469,10 @@ def cmd_manifest(args: argparse.Namespace) -> int:
         print(
             f"{r['ingested_at_utc'][:26]:26} {r['status']:20} {str(r['row_count']):>5} "
             f"{str(r['schema_version']):>6}  {r['sha256'][:12]}  {r['original_filename']}"
+            + (f"  [{r['ingestion_id']}]" if args.ids else "")
         )
+        if r["status"] == "retracted":
+            print(f"{'':26} └ retracted {r['retracted_at_utc'][:19]}: {r['retraction_reason']}")
     return 0
 
 
@@ -517,6 +537,11 @@ def build_parser() -> argparse.ArgumentParser:
         "rollback", help="put the previous published build back (keeps the replaced one)"
     ).set_defaults(handler=cmd_rollback)
 
+    retract_cmd = commands.add_parser("retract", help="take an ingestion out of the pipeline; raw bytes are kept")
+    retract_cmd.add_argument("ingestion_id", help="from `manifest --ids` or the run's notices")
+    retract_cmd.add_argument("--reason", required=True, help="why; recorded in the manifest")
+    retract_cmd.set_defaults(handler=cmd_retract)
+
     drill = commands.add_parser("drill", help="break a sandbox copy on purpose, recover, verify (docs/runbook.md)")
     drill.add_argument("--only", action="append", metavar="ID", help="e.g. D5; repeatable; default: all")
     drill.add_argument("--out", type=Path, help="also write a Markdown results table")
@@ -567,7 +592,9 @@ def build_parser() -> argparse.ArgumentParser:
     ingest.add_argument("--source-name", required=True, help="a key from contracts/sources.json")
     ingest.set_defaults(handler=cmd_ingest)
 
-    commands.add_parser("manifest", help="list ingestion attempts").set_defaults(handler=cmd_manifest)
+    manifest_cmd = commands.add_parser("manifest", help="list ingestion attempts (and retractions)")
+    manifest_cmd.add_argument("--ids", action="store_true", help="show ingestion IDs (for `retract`)")
+    manifest_cmd.set_defaults(handler=cmd_manifest)
     commands.add_parser("verify-raw", help="re-hash stored raw files").set_defaults(handler=cmd_verify_raw)
     return parser
 

@@ -129,3 +129,5 @@ Terms are added when a milestone first uses them.
 | **Independent check** | Comparing a result with a figure computed by someone else from the same data (here, the published UCI total). | ADR 0016 |
 | **Chunked (streaming) processing** | Reading and processing a file a fixed number of rows at a time, so memory depends on the chunk size, not the file size. | ADR 0017 |
 | **Chunk invariance** | The result must be the same whatever the chunk size; tested here by requiring byte-identical output for chunk sizes 1, 7 and 50,000. | ADR 0017 |
+| **Retraction** | Taking an ingested file out of use by recording that decision (with a reason), not by deleting it. The bytes stay as evidence; every layer stops using them. | ADR 0018 |
+| **Tombstone** | A record that says "this is gone" without erasing what it refers to; a retraction line is one. | ADR 0018 |

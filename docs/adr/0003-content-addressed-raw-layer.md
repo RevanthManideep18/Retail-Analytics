@@ -24,3 +24,4 @@ Every later number must be traceable to the exact bytes it came from. Files may 
 - `verify-raw` can prove at any time that stored files are unchanged.
 - **Limit:** the hash detects identical *bytes*. The same rows saved with different line endings or quoting would count as a new file; row-level identity (Milestone 2) handles that.
 - **Future extension:** object storage with object-lock or retention policies instead of local `chmod`.
+- *Later, ADR 0018:* a file that should never have been used is **retracted**, not deleted: one more manifest line names the ingestion, readers see it as `retracted`, and its bytes stay verifiable.

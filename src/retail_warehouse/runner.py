@@ -47,7 +47,7 @@ from typing import Any
 import duckdb
 
 from retail_warehouse.current import RefreshError, refresh_current
-from retail_warehouse.ingest import IngestionError, ingest_file
+from retail_warehouse.ingest import IngestionError, Manifest, ingest_file, retract
 from retail_warehouse.reconcile import reconcile
 from retail_warehouse.report import write_report
 from retail_warehouse.stage import StagingError
@@ -327,6 +327,11 @@ class Runner:
                     continue
                 result = ingest_file(path, source_dir.name, self.paths.raw, self.paths.contracts)
                 counts[result["status"]] += 1
+                if result["status"] == "duplicate_ingestion" and result.get("duplicate_of") in self._retracted():
+                    record.notices.append(
+                        f"{path.name} is identical to retracted ingestion {result['duplicate_of']}: not used "
+                        "(a retraction sticks; send corrected bytes instead)"
+                    )
                 if result["status"].startswith("rejected"):
                     record.notices.append(f"{path.name} was {result['status']} (stored in raw, not used)")
                     if result["schema_diff"]:
@@ -338,6 +343,9 @@ class Runner:
                 done.mkdir(exist_ok=True)
                 os.replace(path, done / f"{result['sha256'][:12]}_{path.name}")  # the raw layer has the bytes
         return {"files": sum(counts.values()), **counts}
+
+    def _retracted(self) -> set[str]:
+        return {r["retracts"] for r in Manifest(self.paths.raw / "manifest.jsonl").retractions()}
 
     def _stage_stage(self, record: RunRecord) -> dict[str, Any]:
         writes = stage_pending(self.paths.raw, self.paths.staging, self.paths.staging_contract)
@@ -561,6 +569,39 @@ def rollback(paths: Paths) -> dict[str, Any]:
                  "failed_stage": None, "notices": 1}
         _append_jsonl(paths.runs / "runs.jsonl", entry)
     return {**entry, "kept_as": str(rolled_back)}
+
+
+def retract_ingestion(paths: Paths, ingestion_id: str, reason: str) -> dict[str, Any]:
+    """Take one ingestion out of the pipeline (``python -m retail_warehouse retract``).
+
+    The raw bytes stay (raw is never edited): a retraction line is appended to
+    the manifest, and every layer that reads only accepted files skips it.
+    Its staging parts are derived data, so they are removed now; the next
+    ``run`` rebuilds the current layer and the warehouse without it, and the
+    restatement check names the past months that change. Takes the run lock.
+    """
+    paths = Paths(**{k: Path(v).resolve() for k, v in vars(paths).items()})
+    with RunLock(paths.runs / ".lock", f"retract_{ingestion_id}"):
+        retraction = retract(paths.raw, ingestion_id, reason)
+        removed: list[str] = []
+        still_used = any(
+            r["sha256"] == retraction["sha256"] and r["status"] == "accepted"
+            for r in Manifest(paths.raw / "manifest.jsonl").records()
+        )
+        if retraction["contract"] == "online_retail_raw" and not still_used:
+            part = f"part-{retraction['sha256'][:16]}.parquet"
+            for stale in sorted(paths.staging.glob(f"sales_lines/invoice_month=*/{part}")) + sorted(
+                paths.staging.glob(f"rejected_lines/{part}")
+            ):
+                stale.unlink()
+                removed.append(str(stale.relative_to(paths.staging)))
+                if stale.parent.name.startswith("invoice_month=") and not any(stale.parent.iterdir()):
+                    stale.parent.rmdir()
+        _append_jsonl(paths.runs / "runs.jsonl", {
+            "run_id": retraction["retraction_id"], "status": "retracted", "started_at": _now(), "seconds": 0,
+            "failed_stage": None, "notices": 1, "retracts": ingestion_id, "reason": retraction["reason"],
+        })
+    return {**retraction, "staging_removed": removed}
 
 
 def diff_columns(old: dict[str, str], new: dict[str, str]) -> dict[str, list[str]]:
