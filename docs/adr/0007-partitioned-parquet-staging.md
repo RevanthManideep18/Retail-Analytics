@@ -32,3 +32,4 @@ data/staging/staging_log.jsonl
 - **Limitation:** a source's month files are swapped one at a time, so a reader running *during* a re-stage could briefly see a mix of old and new parts for that source. Milestone 9 adds publish-after-checks for the reporting dataset.
 - **Limitation:** Python holds one source file's staged rows in memory before the hand-off. That's fine at 50,000 rows; larger files would need chunked staging.
 - Corrections (a new raw file that replaces an earlier one) produce *new* part files alongside the old ones. Choosing the current version of each `line_key` is Milestone 4's job.
+- *Milestone 10, ADR 0017:* files are now validated in chunks (default 50,000 records) and loaded into DuckDB chunk by chunk, so Python memory no longer grows with file size; the Parquet output is byte-identical whatever the chunk size.

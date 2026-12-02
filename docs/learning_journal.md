@@ -357,3 +357,14 @@ All results are from real runs. Environment: macOS 27.0.1, Apple M5, 16 GB RAM (
 - Net sales is now defined once for Python (`NET_SALES_COLUMNS`), with a test that the dbt macro and `sql/04` match it: the copies had been missed twice.
 - The restatement check flagged all 12 past months on the first run after the change, a rule change made visible.
 - Synthetic results unchanged (£12,574.91).
+
+## Chunked staging (2026-12-01)
+
+**Decision** (ADR 0017): staging validates a file in chunks (default 50,000 records, `stage --chunk-rows N`) and loads each chunk into DuckDB, keeping only running totals in Python. The month split and Parquet writing happen once at the end. The one piece of state carried across chunks is the `line_key` counter, because a key's number counts earlier matching records anywhere in the file.
+
+**What we saw**
+
+- Full UCI file: staging peak memory 1,247 MB → **641 MB** (50,000-row chunks) or 539 MB (10,000); time 17.4 s → 16.0 s.
+- **Output byte-identical** to before: all 14 Parquet files have the same SHA-256. A test requires identical files for chunk sizes 1, 7 and 50,000; size 1 splits invoice 900002's three repeated lines across chunks, so their keys (…|1, …|2, …|3) prove the counter carries over.
+- What still grows with file size: DuckDB's copy of the rows (capped by its memory limit; it spills to disk) and the line-key counter.
+- A small trap avoided: Python held a reference to the first chunk for the whole loop, so one extra chunk would have stayed in memory.

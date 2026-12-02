@@ -300,15 +300,31 @@ def _records(path: Path) -> Iterator[tuple[int, list[str], list[str]]]:
             yield number, header, values
 
 
-def stage_file(
+DEFAULT_CHUNK_ROWS = 50_000  # records validated and held in Python at once (ADR 0017)
+
+
+def stage_file_chunks(
     raw_path: Path,
     ingestion_id: str,
     file_sha256: str,
     contract: StagingContract,
     received_at_utc: datetime | None = None,
-) -> StagingResult:
-    result = StagingResult(ingestion_id=ingestion_id, source_file_sha256=file_sha256)
+    chunk_rows: int = DEFAULT_CHUNK_ROWS,
+) -> Iterator[StagingResult]:
+    """Validate a raw file in chunks of ``chunk_rows`` records (streaming).
+
+    Memory stays bounded by the chunk size instead of growing with the file:
+    the whole UCI file (541,909 rows) held as Python objects needed 1.25 GB.
+    The only state carried across chunks is the occurrence counter behind
+    ``line_key`` (a key's number counts earlier records with the same invoice
+    and stock code anywhere in the file), so chunking can't change any value.
+    Always yields at least one chunk, so an empty file is still recorded.
+    """
+    if chunk_rows < 1:
+        raise ValueError("chunk_rows must be at least 1")
     occurrences: Counter[tuple[str, str]] = Counter()
+    chunk = StagingResult(ingestion_id=ingestion_id, source_file_sha256=file_sha256)
+    yielded = False
     for number, header, values in _records(raw_path):
         source_row_id = f"{file_sha256[:16]}-{number:07d}"
         invoice_part = values[0].strip() if values else ""
@@ -318,7 +334,7 @@ def stage_file(
 
         fields, reasons, flags = validate_record(values, contract, received_at_utc)
         if fields is None:
-            result.rejected.append(
+            chunk.rejected.append(
                 RejectedLine(
                     source_row_id=source_row_id,
                     source_file_sha256=file_sha256,
@@ -332,7 +348,7 @@ def stage_file(
                 )
             )
         else:
-            result.accepted.append(
+            chunk.accepted.append(
                 StagedLine(
                     source_row_id=source_row_id,
                     source_file_sha256=file_sha256,
@@ -343,11 +359,30 @@ def stage_file(
                     **fields,
                 )
             )
+        if chunk.input_count >= chunk_rows:
+            yield chunk
+            yielded = True
+            chunk = StagingResult(ingestion_id=ingestion_id, source_file_sha256=file_sha256)
+    if chunk.input_count or not yielded:
+        yield chunk
+
+
+def stage_file(
+    raw_path: Path,
+    ingestion_id: str,
+    file_sha256: str,
+    contract: StagingContract,
+    received_at_utc: datetime | None = None,
+) -> StagingResult:
+    """The whole file as one result (small files, tests, previews)."""
+    result = StagingResult(ingestion_id=ingestion_id, source_file_sha256=file_sha256)
+    for chunk in stage_file_chunks(raw_path, ingestion_id, file_sha256, contract, received_at_utc):
+        result.accepted.extend(chunk.accepted)
+        result.rejected.extend(chunk.rejected)
     return result
 
 
-def stage_ingestion(raw_root: Path, ingestion_id: str, contract: StagingContract) -> StagingResult:
-    """Stage the raw file stored by one *accepted* manifest record."""
+def _accepted_record(raw_root: Path, ingestion_id: str) -> dict[str, Any]:
     records = {r["ingestion_id"]: r for r in Manifest(raw_root / "manifest.jsonl").records()}
     record = records.get(ingestion_id)
     if record is None:
@@ -359,6 +394,23 @@ def stage_ingestion(raw_root: Path, ingestion_id: str, contract: StagingContract
         raise StagingError(
             f"{ingestion_id} has status {record['status']!r}{hint}; only 'accepted' files are staged"
         )
+    return record
+
+
+def stage_ingestion_chunks(
+    raw_root: Path, ingestion_id: str, contract: StagingContract, chunk_rows: int = DEFAULT_CHUNK_ROWS
+) -> Iterator[StagingResult]:
+    """Stage the raw file stored by one *accepted* manifest record, in chunks."""
+    record = _accepted_record(raw_root, ingestion_id)  # checked before the first chunk
+    return stage_file_chunks(
+        raw_root / record["stored_path"], ingestion_id, record["sha256"], contract,
+        received_at_utc=datetime.fromisoformat(record["ingested_at_utc"]), chunk_rows=chunk_rows,
+    )
+
+
+def stage_ingestion(raw_root: Path, ingestion_id: str, contract: StagingContract) -> StagingResult:
+    """Stage the raw file stored by one *accepted* manifest record (all at once)."""
+    record = _accepted_record(raw_root, ingestion_id)
     return stage_file(
         raw_root / record["stored_path"], ingestion_id, record["sha256"], contract,
         received_at_utc=datetime.fromisoformat(record["ingested_at_utc"]),

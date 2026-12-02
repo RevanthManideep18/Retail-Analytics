@@ -42,7 +42,7 @@ Copy files into the inbox under a temporary name and rename them to `*.csv` when
 .venv/bin/python -m retail_warehouse ingest --source-name online_retail_synthetic data/fixtures/online_retail_synthetic_malformed_v1.csv
 .venv/bin/python -m retail_warehouse manifest               # list every ingestion attempt
 .venv/bin/python -m retail_warehouse verify-raw             # re-hash stored files against the manifest
-.venv/bin/python -m retail_warehouse stage                  # stage accepted files not yet staged (--all: re-stage everything)
+.venv/bin/python -m retail_warehouse stage                  # stage accepted files not yet staged (--all: re-stage everything; --chunk-rows N)
 .venv/bin/python -m retail_warehouse inspect-staging        # rows per month and source file, reject reasons
 .venv/bin/python -m retail_warehouse refresh-current        # publish the latest version of every invoice (incremental)
 .venv/bin/python -m retail_warehouse refresh-current --backfill-from 2010-12 --backfill-to 2011-01
@@ -153,7 +153,8 @@ When a run alerts, start with the [runbook](docs/runbook.md). Results: [drills](
 
 ```bash
 .venv/bin/python -m retail_warehouse fetch-uci             # first 50,000 rows → data/uci/inbox/uci_online_retail/
-# the whole dataset (541,909 rows, ~30 s to run, ~2 GB peak memory): --rows 1000000, and its own folders, e.g. data/uci/full/
+# the whole dataset (541,909 rows, ~30 s to run): --rows 1000000, and its own folders, e.g. data/uci/full/
+# staging works in chunks of 50,000 rows, so memory stays bounded (ADR 0017)
 .venv/bin/python -m retail_warehouse --raw-root data/uci/raw --staging-root data/uci/staging \
   --current-root data/uci/current --warehouse-path data/uci/warehouse/retail.duckdb --runs-root data/uci/runs \
   run --inbox data/uci/inbox --report-out reports/uci_report.md
@@ -198,6 +199,6 @@ Two **delivery** files simulate later arrivals for Milestone 4:
 - [Glossary](docs/glossary.md)
 - [Learning journal](docs/learning_journal.md)
 - Operations: [runbook](docs/runbook.md), [drill results](docs/drill_results.md), [benchmark](docs/benchmark.md), [lineage](docs/lineage.md), [test report](docs/test_report.md)
-- Architecture decision records: [0001 environment](docs/adr/0001-python-environment-and-lockfile.md), [0002 dbt and DuckDB versions](docs/adr/0002-dbt-core-v1-with-duckdb-1-5.md), [0003 raw layer](docs/adr/0003-content-addressed-raw-layer.md), [0004 timestamps](docs/adr/0004-timestamps-uk-local-time.md), [0005 row identity](docs/adr/0005-row-identity.md), [0006 money](docs/adr/0006-money-as-decimal.md), [0007 Parquet staging](docs/adr/0007-partitioned-parquet-staging.md), [0008 incremental current layer](docs/adr/0008-incremental-current-layer.md), [0009 dbt foundations](docs/adr/0009-dbt-foundations.md), [0010 dimensional model](docs/adr/0010-dimensional-model.md), [0011 SCD2 customers](docs/adr/0011-scd2-customers.md), [0012 marts, reconciliation, report](docs/adr/0012-marts-reconciliation-report.md), [0013 runner and safe publish](docs/adr/0013-runner-and-safe-publish.md), [0014 operations](docs/adr/0014-operations-drills-benchmark-lineage.md), [0015 line types and full rebuild](docs/adr/0015-line-types-and-full-rebuild.md), [0016 full UCI run](docs/adr/0016-full-uci-run-manual-lines-reversed-orders.md)
+- Architecture decision records: [0001 environment](docs/adr/0001-python-environment-and-lockfile.md), [0002 dbt and DuckDB versions](docs/adr/0002-dbt-core-v1-with-duckdb-1-5.md), [0003 raw layer](docs/adr/0003-content-addressed-raw-layer.md), [0004 timestamps](docs/adr/0004-timestamps-uk-local-time.md), [0005 row identity](docs/adr/0005-row-identity.md), [0006 money](docs/adr/0006-money-as-decimal.md), [0007 Parquet staging](docs/adr/0007-partitioned-parquet-staging.md), [0008 incremental current layer](docs/adr/0008-incremental-current-layer.md), [0009 dbt foundations](docs/adr/0009-dbt-foundations.md), [0010 dimensional model](docs/adr/0010-dimensional-model.md), [0011 SCD2 customers](docs/adr/0011-scd2-customers.md), [0012 marts, reconciliation, report](docs/adr/0012-marts-reconciliation-report.md), [0013 runner and safe publish](docs/adr/0013-runner-and-safe-publish.md), [0014 operations](docs/adr/0014-operations-drills-benchmark-lineage.md), [0015 line types and full rebuild](docs/adr/0015-line-types-and-full-rebuild.md), [0016 full UCI run](docs/adr/0016-full-uci-run-manual-lines-reversed-orders.md), [0017 chunked staging](docs/adr/0017-chunked-staging.md)
 - [Data sources and attribution](docs/sources.md)
 - Contracts: [`contracts/online_retail_raw.v1.json`](contracts/online_retail_raw.v1.json), [`contracts/sales_line_staging.v1.json`](contracts/sales_line_staging.v1.json), [`contracts/customer_changes_raw.v1.json`](contracts/customer_changes_raw.v1.json), [`contracts/sources.json`](contracts/sources.json)

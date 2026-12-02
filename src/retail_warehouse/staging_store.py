@@ -23,6 +23,7 @@ re-stage could briefly see a mix of old and new parts for that source.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -30,7 +31,9 @@ import resource
 import shutil
 import sys
 import time
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -64,6 +67,13 @@ class StagingWrite:
     files_removed: list[str]
     elapsed_seconds: float
     peak_rss_mb: float
+    chunks: int = 1
+    reject_reasons: dict[str, int] = field(default_factory=dict)
+    flags: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def input_count(self) -> int:
+        return self.accepted + self.rejected
 
 
 def contract_column_types(contract_path: Path) -> dict[str, str]:
@@ -93,9 +103,12 @@ def _connect() -> duckdb.DuckDBPyConnection:
     return con
 
 
-def _load_jsonl(con, table: str, path: Path, types: dict[str, str]) -> None:
+def _create_table(con, table: str, types: dict[str, str]) -> None:
     columns = ", ".join(f"{name} {dtype}" for name, dtype in types.items())
     con.execute(f"CREATE TEMP TABLE {table} ({columns})")
+
+
+def _append_jsonl(con, table: str, path: Path, types: dict[str, str]) -> None:
     if path.stat().st_size:  # an empty file has nothing to read
         con.execute(
             f"INSERT INTO {table} SELECT * FROM read_json({_sql_path(path)}, "
@@ -104,10 +117,21 @@ def _load_jsonl(con, table: str, path: Path, types: dict[str, str]) -> None:
 
 
 def write_staging(
-    result: StagingResult, staging_root: Path, contract_path: Path
+    result: StagingResult | Iterable[StagingResult], staging_root: Path, contract_path: Path
 ) -> StagingWrite:
+    """Write one source file's staged rows: a whole result, or its chunks.
+
+    Chunks (ADR 0017) are loaded into DuckDB one at a time, so Python only
+    ever holds one chunk; DuckDB keeps the rows compactly and spills to disk
+    beyond its memory limit. The month split and Parquet writing happen once,
+    at the end, ordered by record number: the files are byte-identical
+    whatever the chunk size.
+    """
     started = time.perf_counter()
-    sha16 = result.source_file_sha256[:16]
+    chunks = iter([result] if isinstance(result, StagingResult) else result)
+    first = next(chunks)
+    ingestion_id, file_sha256 = first.ingestion_id, first.source_file_sha256
+    sha16 = file_sha256[:16]
     part_name = f"part-{sha16}.parquet"
     sales_root = staging_root / "sales_lines"
     rejected_root = staging_root / "rejected_lines"
@@ -119,13 +143,29 @@ def write_staging(
     written: list[str] = []
     removed: list[str] = []
     partitions: dict[str, int] = {}
+    accepted = rejected = chunk_count = 0
+    reasons: Counter[str] = Counter()
+    flags: Counter[str] = Counter()
     try:
-        # Typed hand-off: decimals as text, so nothing passes through float.
-        write_preview(result, tmp_dir)
         con = _connect()
         try:
-            _load_jsonl(con, "accepted", tmp_dir / "accepted.jsonl", sales_types)
-            _load_jsonl(con, "rejected", tmp_dir / "rejected.jsonl", REJECTED_COLUMNS)
+            _create_table(con, "accepted", sales_types)
+            _create_table(con, "rejected", REJECTED_COLUMNS)
+            all_chunks = itertools.chain([first], chunks)
+            del first  # only the chain refers to it now, so it's freed once processed
+            for chunk in all_chunks:
+                if (chunk.ingestion_id, chunk.source_file_sha256) != (ingestion_id, file_sha256):
+                    raise ValueError("all chunks must come from the same source file")
+                # Typed hand-off: decimals as text, so nothing passes through float.
+                write_preview(chunk, tmp_dir)
+                _append_jsonl(con, "accepted", tmp_dir / "accepted.jsonl", sales_types)
+                _append_jsonl(con, "rejected", tmp_dir / "rejected.jsonl", REJECTED_COLUMNS)
+                accepted += len(chunk.accepted)
+                rejected += len(chunk.rejected)
+                reasons.update(chunk.reason_counts())
+                flags.update(chunk.flag_counts())
+                chunk_count += 1
+                del chunk  # let the chunk's Python objects go before the next one is built
 
             months = con.execute(
                 "SELECT strftime(invoice_date_local, '%Y-%m') AS m, count(*) "
@@ -176,27 +216,25 @@ def write_staging(
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
     outcome = StagingWrite(
-        ingestion_id=result.ingestion_id,
-        source_file_sha256=result.source_file_sha256,
-        accepted=len(result.accepted),
-        rejected=len(result.rejected),
+        ingestion_id=ingestion_id,
+        source_file_sha256=file_sha256,
+        accepted=accepted,
+        rejected=rejected,
         partitions=partitions,
         files_written=written,
         files_removed=removed,
         elapsed_seconds=round(time.perf_counter() - started, 4),
         peak_rss_mb=round(peak_rss_mb(), 1),
+        chunks=chunk_count,
+        reject_reasons=dict(sorted(reasons.items())),
+        flags=dict(sorted(flags.items())),
     )
-    _append_log(staging_root, outcome, result)
+    _append_log(staging_root, outcome)
     return outcome
 
 
-def _append_log(staging_root: Path, outcome: StagingWrite, result: StagingResult) -> None:
-    entry: dict[str, Any] = {
-        "staged_at_utc": datetime.now(UTC).isoformat(),
-        **outcome.__dict__,
-        "reject_reasons": dict(sorted(result.reason_counts().items())),
-        "flags": dict(sorted(result.flag_counts().items())),
-    }
+def _append_log(staging_root: Path, outcome: StagingWrite) -> None:
+    entry: dict[str, Any] = {"staged_at_utc": datetime.now(UTC).isoformat(), **outcome.__dict__}
     staging_root.mkdir(parents=True, exist_ok=True)
     with (staging_root / "staging_log.jsonl").open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(entry, sort_keys=True) + "\n")
@@ -218,14 +256,19 @@ def staged_ingestions(staging_root: Path) -> set[str]:
         return {json.loads(line)["ingestion_id"] for line in handle if line.strip()}
 
 
-def stage_pending(raw_root: Path, staging_root: Path, contract_path: Path) -> list[StagingWrite]:
-    """Stage every accepted sales file not staged yet (file-level incremental)."""
-    from retail_warehouse.stage import StagingContract, accepted_ingestions, stage_ingestion
+def stage_pending(
+    raw_root: Path, staging_root: Path, contract_path: Path, chunk_rows: int | None = None
+) -> list[StagingWrite]:
+    """Stage every accepted sales file not staged yet (file-level incremental), in chunks."""
+    from retail_warehouse.stage import DEFAULT_CHUNK_ROWS, StagingContract, accepted_ingestions, stage_ingestion_chunks
 
     contract = StagingContract.load(contract_path)
     done = staged_ingestions(staging_root)
     return [
-        write_staging(stage_ingestion(raw_root, ingestion_id, contract), staging_root, contract_path)
+        write_staging(
+            stage_ingestion_chunks(raw_root, ingestion_id, contract, chunk_rows or DEFAULT_CHUNK_ROWS),
+            staging_root, contract_path,
+        )
         for ingestion_id in accepted_ingestions(raw_root)
         if ingestion_id not in done
     ]

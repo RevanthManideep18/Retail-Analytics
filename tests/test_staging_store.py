@@ -12,7 +12,7 @@ import pytest
 
 from retail_warehouse import fixtures
 from retail_warehouse.ingest import ingest_file
-from retail_warehouse.stage import StagingContract, stage_ingestion
+from retail_warehouse.stage import StagingContract, stage_file_chunks, stage_ingestion, stage_ingestion_chunks
 from retail_warehouse.staging_store import rejected_lines_sql, sales_lines_sql, write_staging
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -167,3 +167,53 @@ def test_staging_log_records_counts_timing_and_memory(env):
     assert entries[1]["reject_reasons"]["invalid_invoice_date"] == 3
     assert all(e["elapsed_seconds"] >= 0 and e["peak_rss_mb"] > 0 for e in entries)
     assert not (staging / "_tmp").exists() or not any((staging / "_tmp").iterdir())
+
+
+# ── chunked staging (ADR 0017) ──────────────────────────────────────────────
+
+@pytest.fixture
+def raw_files(tmp_path):
+    raw = tmp_path / "raw"
+    ids = [
+        ingest_file(write(tmp_path / "in" / name), "online_retail_synthetic", raw, CONTRACTS)["ingestion_id"]
+        for name, write in (("good.csv", fixtures.write_fixture), ("bad.csv", fixtures.write_malformed_fixture))
+    ]
+    return raw, ids
+
+
+@pytest.mark.parametrize("chunk_rows", [1, 7, 50_000])
+def test_chunked_staging_writes_byte_identical_files(tmp_path, raw_files, chunk_rows):
+    # Chunk size bounds memory; it must never change a single value. Chunk
+    # size 1 puts S02's repeated lines in different chunks, so their
+    # line_keys (…|1, …|2, …|3) depend on the counter carried across chunks.
+    raw, ids = raw_files
+    whole, chunked = tmp_path / "whole", tmp_path / f"chunked_{chunk_rows}"
+    for ingestion_id in ids:
+        a = write_staging(stage_ingestion(raw, ingestion_id, CONTRACT), whole, CONTRACT_PATH)
+        b = write_staging(stage_ingestion_chunks(raw, ingestion_id, CONTRACT, chunk_rows), chunked, CONTRACT_PATH)
+        same = ("accepted", "rejected", "partitions", "reject_reasons", "flags")
+        assert {k: getattr(a, k) for k in same} == {k: getattr(b, k) for k in same}
+        assert b.chunks == -(-b.input_count // chunk_rows)  # ceil
+    assert file_hashes(whole) == file_hashes(chunked)
+    keys = [k for (k,) in query(f"SELECT line_key FROM {sales_lines_sql(chunked)} WHERE line_key LIKE '900002|90003|%'")]
+    assert sorted(keys) == ["900002|90003|1", "900002|90003|2", "900002|90003|3"]
+
+
+def test_a_header_only_file_is_one_empty_chunk(tmp_path):
+    raw = tmp_path / "raw"
+    path = tmp_path / "in" / "empty.csv"
+    path.parent.mkdir(parents=True)
+    path.write_text(",".join(fixtures.HEADER) + "\n")
+    ingestion_id = ingest_file(path, "online_retail_synthetic", raw, CONTRACTS)["ingestion_id"]
+    chunks = list(stage_ingestion_chunks(raw, ingestion_id, CONTRACT, 10))
+    assert len(chunks) == 1 and chunks[0].input_count == 0
+    written = write_staging(iter(chunks), tmp_path / "staging", CONTRACT_PATH)
+    assert (written.accepted, written.rejected, written.chunks, written.partitions) == (0, 0, 1, {})
+
+
+def test_chunks_must_come_from_one_file(env):
+    staging, good, bad = env
+    with pytest.raises(ValueError, match="same source file"):
+        write_staging(iter([good, bad]), staging, CONTRACT_PATH)
+    with pytest.raises(ValueError, match="at least 1"):
+        list(stage_file_chunks(Path("unused.csv"), "x", "y", CONTRACT, chunk_rows=0))

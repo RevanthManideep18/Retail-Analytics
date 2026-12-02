@@ -44,5 +44,6 @@ Three things in the results didn't fit the rules made on synthetic data and the 
 - The restatement check flagged all 12 past months on the first run after the change: a rule change, made visible. The report owners would be told, as runbook A6 says.
 - Synthetic results are unchanged: net sales £12,574.905. The manual line moves from service charges (£5,053.99 → £54.00) to manual adjustments (£4,999.99), and S16 (80,000 candles cancelled 5 minutes later) is the one reversed pair, so December's rate without it is 0.2%.
 - "Sale invoices" now means sale documents with any revenue line (product, service, manual, discount). Counting only product and service lines would have dropped invoices holding just a manual charge, such as the synthetic £4,999.99 one, which a test caught.
+- *Addressed by ADR 0017:* staging now works in chunks (1.25 GB → 641 MB for this file, output byte-identical).
 - **Not changed:** Python staging builds every row of a file in memory (2.1 GB for 541,909 rows). That's fine on this machine and within the 8 GB target. A much larger file would need staging in chunks, or the source splitting deliveries (one file per day or month is more realistic anyway).
 - `fetch-uci` names a complete download `uci_online_retail_all.csv`, and the report writes "no description" instead of "None".

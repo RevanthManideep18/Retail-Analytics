@@ -49,10 +49,11 @@ from retail_warehouse.runner import (
 )
 from retail_warehouse.ingest import IngestionError, Manifest, ingest_file, verify_raw
 from retail_warehouse.stage import (
+    DEFAULT_CHUNK_ROWS,
     StagingContract,
     StagingError,
     accepted_ingestions,
-    stage_ingestion,
+    stage_ingestion_chunks,
 )
 from retail_warehouse.staging_store import (
     rejected_lines_sql,
@@ -111,24 +112,23 @@ def cmd_stage(args: argparse.Namespace) -> int:
             print("nothing new to stage")
             return 0
     for ingestion_id in ids:
-        started = time.perf_counter()
         try:
-            result = stage_ingestion(args.raw_root, ingestion_id, contract)
+            chunks = stage_ingestion_chunks(args.raw_root, ingestion_id, contract, args.chunk_rows)
+            written = write_staging(chunks, args.staging_root, STAGING_CONTRACT)
         except StagingError as error:
             logger.error("Staging failed: %s", error)
             return 1
-        written = write_staging(result, args.staging_root, STAGING_CONTRACT)
         logger.info(
-            "Staged %s: %d in → %d accepted, %d rejected in %.3fs (peak RSS %.1f MiB)",
-            ingestion_id, result.input_count, written.accepted, written.rejected,
-            time.perf_counter() - started, written.peak_rss_mb,
+            "Staged %s: %d in → %d accepted, %d rejected in %d chunk(s), %.3fs (peak RSS %.1f MiB)",
+            ingestion_id, written.input_count, written.accepted, written.rejected, written.chunks,
+            written.elapsed_seconds, written.peak_rss_mb,
         )
-        print(f"\n{ingestion_id}: {result.input_count} records → "
+        print(f"\n{ingestion_id}: {written.input_count} records → "
               f"{written.accepted} accepted, {written.rejected} rejected")
-        if result.rejected:
-            print("  reject reasons:", ", ".join(f"{k}={v}" for k, v in sorted(result.reason_counts().items())))
-        if result.accepted:
-            print("  flags:         ", ", ".join(f"{k}={v}" for k, v in sorted(result.flag_counts().items())))
+        if written.reject_reasons:
+            print("  reject reasons:", ", ".join(f"{k}={v}" for k, v in written.reject_reasons.items()))
+        if written.flags:
+            print("  flags:         ", ", ".join(f"{k}={v}" for k, v in written.flags.items()))
         print("  partitions:    ", ", ".join(f"{m}={n}" for m, n in written.partitions.items()) or "none")
         for path in written.files_written:
             print(f"  wrote   {path}")
@@ -482,6 +482,8 @@ def build_parser() -> argparse.ArgumentParser:
     stage = commands.add_parser("stage", help="validate accepted raw files into partitioned Parquet")
     stage.add_argument("--ingestion-id", action="append", help="repeatable; default: accepted files not yet staged")
     stage.add_argument("--all", action="store_true", help="re-stage every accepted file (after a rule change)")
+    stage.add_argument("--chunk-rows", type=int, default=DEFAULT_CHUNK_ROWS,
+                       help="records validated at once; bounds memory for large files")
     stage.set_defaults(handler=cmd_stage)
 
     refresh = commands.add_parser("refresh-current", help="publish the latest version of every invoice")

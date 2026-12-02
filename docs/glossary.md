@@ -127,3 +127,5 @@ Terms are added when a milestone first uses them.
 | **Reversed order** | A sale and its exact mirror-image cancellation within an hour: an order undone, not goods returned. Kept in the figures, left out of a second cancellation rate. | ADR 0016 |
 | **Manual adjustment** | A line entered by hand (`M`, `S`): charges and credits to the customer. Inside net sales, shown separately. | ADR 0016 |
 | **Independent check** | Comparing a result with a figure computed by someone else from the same data (here, the published UCI total). | ADR 0016 |
+| **Chunked (streaming) processing** | Reading and processing a file a fixed number of rows at a time, so memory depends on the chunk size, not the file size. | ADR 0017 |
+| **Chunk invariance** | The result must be the same whatever the chunk size; tested here by requiring byte-identical output for chunk sizes 1, 7 and 50,000. | ADR 0017 |
